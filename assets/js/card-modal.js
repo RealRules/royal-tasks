@@ -182,6 +182,36 @@ class CardModal {
   }
 
   /** The board's label set changed (the Labels dialog): redraw both. */
+  /**
+   * A newer copy of the board arrived (a poll, someone else's change) while
+   * this card is open: bring the comments, attachments, title and
+   * description in line, each only when it changed and is not being edited
+   * here, so what someone else writes appears without reopening the card.
+   */
+  syncFromBoard() {
+    const card = this.card;
+    if (!card) return;
+    if (CardModal.commentsSig(card) !== this.shownComments && !this.root.querySelector("#cm-comments .comment-edit")) {
+      this.refreshComments();
+    }
+    if (CardModal.attachmentsSig(card) !== this.shownAttachments) this.refreshAttachments();
+    const title = this.root.querySelector("#cm-title");
+    if (title && document.activeElement !== title && title.value !== card.title) title.value = card.title;
+    if (!this.descEditing && (card.description || "") !== this.shownDescription) {
+      this.shownDescription = card.description || "";
+      const view = this.root.querySelector("#cm-desc-view");
+      if (view) this.renderRichInto(view, card.description);
+    }
+  }
+
+  static commentsSig(card) {
+    return JSON.stringify((card.comments || []).map((m) => [m.id, m.text, m.editedAt || ""]));
+  }
+
+  static attachmentsSig(card) {
+    return JSON.stringify((card.attachments || []).map((a) => [a.id, a.name, a.mime || ""]));
+  }
+
   labelsChanged() {
     this.buildLabelMenu();
     this.refreshLabels();
@@ -532,9 +562,9 @@ class CardModal {
   static revealNewItem(field) {
     if (!field?.isConnected) return;
     const row = field.closest(".cm-checklist")?.querySelector("[data-items]")?.lastElementChild;
-    const vv = window.visualViewport;
-    const top = (vv ? vv.offsetTop : 0) + 8;
-    const bottom = (vv ? vv.offsetTop + vv.height : window.innerHeight) - 8;
+    const view = Viewport.box();
+    const top = view.top + 8;
+    const bottom = view.bottom - 8;
     for (let sc = CardModal.scrollParent(field), n = 0; sc && n < 4; n++) {
       const f = field.getBoundingClientRect();
       const r = row ? row.getBoundingClientRect() : f;
@@ -1527,6 +1557,7 @@ class CardModal {
     if (!card) { this.close(); return; }
     const box = this.root.querySelector("#cm-attachments");
     if (!box) { this.render(); return; }
+    this.shownAttachments = CardModal.attachmentsSig(card);
     box.innerHTML = this.attachmentsHtml(card);
     this.bindAttachmentList(card);
   }
@@ -1650,7 +1681,7 @@ class CardModal {
       <div id="cm-comments" class="flex flex-col gap-2 mt-1">${this.commentsHtml(card)}</div>
       <div class="flex items-end gap-2 mt-2">
         <textarea class="input cm-comment-input flex-1" id="cm-comment" rows="1" placeholder="Write a comment… (Shift+Enter for a new line)"></textarea>
-        <button class="btn btn-primary" id="cm-send-comment">Post</button>
+        <button class="btn btn-primary btn-sm" id="cm-send-comment">Post</button>
       </div>
 
       <div id="cm-history" ${history ? "" : "hidden"}>
@@ -1665,6 +1696,9 @@ class CardModal {
     this.root.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => this.close()));
     // Description and any escaped text get their links built from real nodes.
     this.renderRichInto(this.root.querySelector("#cm-desc-view"), card.description);
+    this.shownDescription = card.description || "";
+    this.shownComments = CardModal.commentsSig(card);
+    this.shownAttachments = CardModal.attachmentsSig(card);
     this.linkifyTextNodes(this.root, ".rk-linkify");
     this.decorateItemLinks(this.root.querySelector("#cm-checklists"), card);
     this.bind(card);
@@ -1836,11 +1870,32 @@ class CardModal {
         this.close();
       } catch (e) { this.app.toast(e.message, true); }
     });
-    q("#cm-add-list")?.addEventListener("click", async () => {
+    // A checklist on its way shows at once as a dashed row with a spinner;
+    // the saved one takes its place.
+    q("#cm-add-list")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.classList.contains("is-busy")) return;
+      btn.classList.add("is-busy");
+      const pending = document.createElement("div");
+      pending.className = "checklist-saving";
+      pending.setAttribute("role", "status");
+      const spin = document.createElement("span");
+      spin.className = "spinner";
+      spin.setAttribute("aria-hidden", "true");
+      pending.append(spin, document.createTextNode("Adding checklist…"));
+      q("#cm-checklists")?.append(pending);
+      pending.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      const boardId = this.board.id;
       try {
-        const d = await api.call("add_checklist", { boardId: this.board.id, cardId: card.id, title: "Checklist" });
-        store.updateBoardInPlace(d.board); this.render();
-      } catch (e) { this.app.toast(e.message, true); }
+        const d = await api.call("add_checklist", { boardId, cardId: card.id, title: "Checklist" });
+        store.updateBoardInPlace(d.board, true);
+        if (this.cardId === card.id) this.refreshChecklists();
+        this.app.refreshCardFace(boardId, card.id);
+      } catch (err) { this.app.toast(err.message, true); }
+      finally {
+        pending.remove();
+        btn.classList.remove("is-busy");
+      }
     });
     this.bindChecklists(card);
     this.bindAttachmentList(card);
@@ -1854,7 +1909,9 @@ class CardModal {
     });
     q("#cm-send-comment")?.addEventListener("click", async () => {
       const inp = q("#cm-comment");
-      if (!inp.value.trim()) return;
+      const post = q("#cm-send-comment");
+      if (!inp.value.trim() || post?.classList.contains("is-busy")) return;
+      post?.classList.add("is-busy");
       try {
         const before = new Set((this.card?.comments || []).map((m) => m.id));
         const d = await api.call("add_comment", { boardId: this.board.id, cardId: card.id, text: inp.value });
@@ -1867,6 +1924,7 @@ class CardModal {
         const added = (this.card?.comments || []).find((m) => !before.has(m.id));
         this.refreshComments(added?.id);
       } catch (e) { this.app.toast(e.message, true); }
+      finally { post?.classList.remove("is-busy"); }
     });
     this.bindComments();
 
@@ -1896,6 +1954,7 @@ class CardModal {
     const box = this.root.querySelector("#cm-comments");
     const card = this.card;
     if (!box || !card) return;
+    this.shownComments = CardModal.commentsSig(card);
     box.innerHTML = this.commentsHtml(card);
     this.linkifyTextNodes(box, ".rk-linkify");
     this.bindComments();
@@ -2221,7 +2280,9 @@ class CardModal {
     const autoScroll = () => {
       if (scroller) {
         const r = scroller.getBoundingClientRect();
-        const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, window.innerHeight);
+        // Within what of it one can see (a phone's keyboard may cover the rest).
+        const view = Viewport.box();
+        const top = Math.max(r.top, view.top), bottom = Math.min(r.bottom, view.bottom);
         const edge = Math.min(60, (bottom - top) / 4), speed = 14;
         let dy = 0;
         if (last.y < top + edge) dy = -speed * (1 - Math.max(0, last.y - top) / edge);

@@ -501,6 +501,64 @@ const WATCH_LOGIN = () => {
   ok(Math.abs(marker.mh - marker.h) <= 1, `placeholder is the card's height at once (${marker.mh} of ${marker.h}px)`);
   ok(marker.anim === 'none', 'placeholder does not bounce');
 
+  console.log('Several clients at once');
+  // A second browser, signed in on its own, works on the same board.
+  const ctxB = await browser.createBrowserContext();
+  const q2 = await newPage(ctxB);
+  await q2.goto(BASE, { waitUntil: 'domcontentloaded' });
+  await q2.waitForSelector('#login-screen:not(.hidden)');
+  await q2.type('#login-user', ADMIN_USER);
+  await q2.type('#login-pass', ADMIN_PASS);
+  await q2.click('#login-form button[type=submit]');
+  await q2.waitForSelector('#app:not(.hidden)');
+  await q2.waitForFunction((bid) => window.app.store.boards?.some?.((b) => b.id === bid), { timeout: 10000 }, setup.boardId);
+
+  const openId = setup.ids['In 2 days'];
+  await p.click(`#lists .card[data-card-id="${openId}"] .card-title`);
+  await p.waitForSelector('#card-modal #cm-comment');
+  const shell = await p.evaluate(() => ({
+    appTouch: getComputedStyle(document.getElementById('app')).pointerEvents,
+    htmlTouch: getComputedStyle(document.documentElement).touchAction,
+    meta: document.querySelector('meta[name=viewport]').content,
+    post: document.getElementById('cm-send-comment').getBoundingClientRect().height,
+    input: document.getElementById('cm-comment').getBoundingClientRect().height,
+  }));
+  ok(shell.appTouch === 'none', 'with a dialog open, the board under it takes no pointer or touch', shell.appTouch);
+  ok(shell.htmlTouch === 'manipulation', 'a double tap never zooms', shell.htmlTouch);
+  ok(/interactive-widget=resizes-content/.test(shell.meta), 'the keyboard resizes the layout (Android)', shell.meta);
+  ok(shell.post <= 32, `"Post" is a small button (${shell.post}px)`);
+
+  // Someone else comments: it shows in the open card on the next poll.
+  await q2.evaluate((bid, cid) => window.app.api.call('add_comment', { boardId: bid, cardId: cid, text: 'Written elsewhere' }), setup.boardId, openId);
+  await p.evaluate(() => window.app.store.pollNow());
+  const live = await p.waitForFunction(() => /Written elsewhere/.test(document.getElementById('cm-comments')?.textContent || ''), { timeout: 8000 })
+    .then(() => true, () => false);
+  ok(live, "another client's comment appears in the open card without reopening it");
+
+  // A checklist on its way shows a spinner row, then the checklist.
+  const before = await p.evaluate(() => document.querySelectorAll('#cm-checklists .cm-checklist').length);
+  await p.click('#cm-add-list');
+  const spinning = await p.evaluate(() => !!document.querySelector('#cm-checklists .checklist-saving .spinner')
+    && document.getElementById('cm-add-list').classList.contains('is-busy'));
+  ok(spinning, 'adding a checklist shows a spinner at once');
+  await p.waitForFunction((n) => document.querySelectorAll('#cm-checklists .cm-checklist').length === n + 1
+    && !document.querySelector('.checklist-saving'), { timeout: 5000 }, before).catch(() => {});
+  ok(await p.evaluate((n) => document.querySelectorAll('#cm-checklists .cm-checklist').length === n + 1
+    && !document.querySelector('.checklist-saving'), before), 'then the saved checklist takes its place');
+  await p.keyboard.press('Escape');
+  await sleep(300);
+
+  // Both add a card at the same moment, each from the version it last saw.
+  const listId = await p.evaluate((bid) => window.app.store.boards.find((b) => b.id === bid).lists[0].id, setup.boardId);
+  const add = (pg, title) => pg.evaluate((bid, lid, t) => window.app.api.call('create_card', { boardId: bid, listId: lid, title: t })
+    .then(() => 'ok', (e) => e.message), setup.boardId, listId, title);
+  const both = await Promise.all([add(p, 'From the first'), add(q2, 'From the second'), add(p, 'First again'), add(q2, 'Second again')]);
+  ok(both.every((r) => r === 'ok'), 'cards added at once on two clients are all saved', both.join(' | '));
+  const titles = await p.evaluate(async (bid) => (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid).cards.map((c) => c.title), setup.boardId);
+  ok(['From the first', 'From the second', 'First again', 'Second again'].every((t) => titles.includes(t)), 'and all four are on the board');
+  await q2.close();
+  await ctxB.close();
+
   } finally {
     await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), setup.boardId).catch(() => {});
   }

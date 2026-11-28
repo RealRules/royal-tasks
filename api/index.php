@@ -34,8 +34,15 @@ $boards = new BoardService($store);
 
 // The board version the client last saw. Absent means the client makes no
 // claim, and the service falls back to the version it loaded.
+// Most actions say what to do, not what the board should become (add this
+// card, move that one, add a comment), and are applied to the board as it is
+// now, so several people can work on one board at once: their claim is not
+// checked, only that nothing was saved between this request's read and its
+// write. The claim still counts where a stale view would do harm: replacing
+// the board's content with ciphertext, its key, or its whole set of labels.
+$claimChecked = in_array($action, ['seal_board_content', 'save_board_key', 'save_labels'], true);
 $boards->expectBoardVersion(
-    array_key_exists('boardVersion', $in) && $in['boardVersion'] !== ''
+    $claimChecked && array_key_exists('boardVersion', $in) && $in['boardVersion'] !== ''
         ? (int)$in['boardVersion']
         : null
 );

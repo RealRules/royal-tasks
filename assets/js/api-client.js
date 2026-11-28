@@ -5,6 +5,8 @@
    page cannot read it and cannot forge a request with it. */
 class ApiClient {
   /** Actions the server serves over GET; everything else must be POST. */
+  /** Actions whose stale board version the server refuses (api/index.php). */
+  static CLAIM_CHECKED = new Set(["seal_board_content", "save_board_key", "save_labels"]);
   static READ_ONLY = new Set(["me", "poll", "list_boards", "list_users", "get_inbox", "get_board_key", "preview_delete_user", "calendar_settings", "calendar_names", "admin_settings"]);
 
   constructor(base = "api/index.php") {
@@ -203,6 +205,12 @@ class ApiClient {
         const live = data.board || null;
         if (live && typeof live.id === "string" && typeof live.version === "number") {
           this.boardVersions.set(live.id, live.version);
+        }
+        // Most actions are applied to the board as it is now (the server
+        // checks the version only for those in CLAIM_CHECKED), so a conflict
+        // means another write landed in the same instant: send it once more.
+        if (!options.conflictRetried && !ApiClient.CLAIM_CHECKED.has(action)) {
+          return this.send(action, original, { ...options, conflictRetried: true });
         }
         this.onConflict?.(live);
         const conflict = new Error(data.error || "This board changed somewhere else.");

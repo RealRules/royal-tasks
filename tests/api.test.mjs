@@ -311,8 +311,13 @@ let emergencyCleanup = null;
   ok(p.changed && card(p.boards.find((b) => b.id === bid), cA).title === 'Poll change', 'poll delivers remote change');
 
   console.log('Stale write');
-  const stale = await C.post('update_card', { boardId: bid, cardId: cA, title: 'stale', boardVersion: 1 });
-  ok(!stale.ok && stale._status === 409, `stale version refused (${stale._status})`);
+  // An action that says what to do is applied to the board as it is now,
+  // whatever version the client last saw: several people can work at once.
+  const stale = await C.post('update_card', { boardId: bid, cardId: cA, title: 'Stale but applied', boardVersion: 1 });
+  ok(stale.ok && card(stale.board, cA).title === 'Stale but applied', `an action from an older view is applied (${stale._status})`);
+  // One that replaces a whole set from a stale view is still refused.
+  const staleLabels = await C.post('save_labels', { boardId: bid, labels: [{ name: 'x', color: '#336699' }], boardVersion: 1 });
+  ok(!staleLabels.ok && staleLabels._status === 409, `replacing the labels from a stale view is refused (${staleLabels._status})`);
 
   r = await A.post('unshare_board', { boardId: bid, userId: ids[bob] });
   ok(r.ok && !(await B.get('list_boards')).boards?.some((b) => b.id === bid), 'unshare removes access');
@@ -341,7 +346,7 @@ let emergencyCleanup = null;
   const dump = JSON.stringify(raw);
   ok(!/Card A edited|First comment|Todo renamed|\bone\b|two/.test(dump), 'no board text is readable in the rows');
   const readBack = (await A.get('list_boards')).boards.find((b) => b.id === bid);
-  ok(card(readBack, cA).title === 'Poll change' && readBack.lists.every((l) => !/^rk1:/.test(l.title)), 'the API still returns it decrypted');
+  ok(card(readBack, cA).title === 'Stale but applied' && readBack.lists.every((l) => !/^rk1:/.test(l.title)), 'the API still returns it decrypted');
   const meInfo = await A.get('me');
   ok(!('storage' in meInfo) && !/mariadb|mysql/i.test(JSON.stringify(meInfo)),
     'the database server and its version are not sent to the browser');

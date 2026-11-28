@@ -164,6 +164,9 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     overscroll-behavior-y: none;
   }
+  /* A double tap is two taps (opening a card, ticking an item), never a
+     zoom. Pinch zoom stays. */
+  html { touch-action: manipulation; }
 
   /* Faint technical grid, the signature of the original theme. */
   body::before {
@@ -783,20 +786,55 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     background: var(--card);
   }
   /* A card just added, while the server saves it: faint, with a spinner. */
-  .card.card-saving { opacity: .7; }
+  /* A card on its way to the server: faint, with a spinner on its right. */
+  .card.card-saving { opacity: .75; padding-right: 34px; }
   .card.card-saving::after {
     content: "";
     position: absolute;
-    top: 9px;
-    right: 9px;
-    width: 13px;
-    height: 13px;
+    top: 50%;
+    right: 10px;
+    margin-top: -9px;
+    width: 18px;
+    height: 18px;
     border-radius: 999px;
-    border: 2px solid color-mix(in oklab, var(--accent) 30%, transparent);
+    border: 2.5px solid color-mix(in oklab, var(--accent) 25%, transparent);
     border-top-color: var(--accent);
     animation: card-saving-spin .7s linear infinite;
   }
   @keyframes card-saving-spin { to { rotate: 360deg; } }
+  /* The same spinner anywhere else (a checklist being added, a button at work). */
+  .spinner {
+    display: inline-block;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 2.5px solid color-mix(in oklab, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: card-saving-spin .7s linear infinite;
+  }
+  .btn.is-busy { pointer-events: none; opacity: .75; }
+  .btn.is-busy::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    margin-right: 6px;
+    border-radius: 999px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    animation: card-saving-spin .7s linear infinite;
+  }
+  .checklist-saving {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1.5px dashed var(--line-strong);
+    border-radius: var(--radius);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+  }
   .cm-cover { margin: -12px -20px 14px; overflow: hidden; border-radius: var(--r-lg) var(--r-lg) 0 0; }
   /* A user's picture, or their initials on a tint when there is none. */
   .avatar {
@@ -1385,6 +1423,15 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     border-radius: var(--r-lg);
     box-shadow: var(--shadow-lg);
     animation: pop .22s cubic-bezier(.2, .9, .3, 1.2);
+  }
+  /* While a dialog is open, the board under it takes no touches and does
+     not scroll: on iOS a drag in the card dialog scrolled the list beneath,
+     and taps meant for the dialog's ⋯ menu reached the board. Scrolling in
+     a dialog stops at its ends rather than passing on. */
+  [id$="-modal"], .modal-card { overscroll-behavior: contain; }
+  body:has(> [id$="-modal"]:not(.hidden)) #app { pointer-events: none; }
+  @media (pointer: coarse) {
+    body:has(> [id$="-modal"]:not(.hidden)) #app :is(#lists, [data-list-body]) { overflow: hidden; }
   }
   @keyframes pop {
     from { transform: translateY(12px) scale(.98); opacity: 0; }

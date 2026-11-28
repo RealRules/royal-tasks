@@ -16,9 +16,28 @@ browser goes offline, a red bar under the top bar says so (with "Try again")
 and polls come every 5 seconds until it is back; then it turns green for a
 moment and goes (`KanbanApp.setConnection`, `ApiClient.onNetwork`).
 Any mutation bumps a change counter, so a card move, a checklist item or a
-board rename appears on other members' screens within a few seconds.
+board rename appears on other members' screens within a few seconds. An open
+card follows along too: its checklists, labels, people, comments,
+attachments, title and description are brought up to date in place, each
+only when it changed and is not being edited there (`CardModal.syncFromBoard`).
+Several people can add, move and remove cards on one board at the same time
+(see `persist()` under Security invariants).
 
-Intuitive Drag & Drop, allowing seamless movement of cards between columns and reordering. While a card is dragged, a dashed marker of its own height shows where it will land, without any resizing or bounce; on drop the card settles into place (`.card-settle`: it comes down a few pixels with its shadow, never resized, so the list and the cards around it keep their size). A long list scrolls while a card is dragged near its top or bottom edge, the edges of the part one can see: with a phone's keyboard up, the list runs on under it (`DragDrop.startAutoScroll`). A card just added scrolls into view with the field below it, above a phone's keyboard, also when the keyboard opens or changes height (`KanbanApp.revealRange`). While the server saves it, the new card shows faint with a spinner (`.card-saving`) under a stand-in id (`tmp_`), then flashes once saved (`.just-added`). The board's in-place sync never removes such a card (a poll can arrive before the save), and if a redraw took it away anyway, the reply draws the saved card. A card still being saved cannot be opened or dragged. A drag that starts while a field has the focus takes the focus away, so a phone's keyboard closes and the whole board is in reach. Switching to another board starts at its first list (`scrollBoardToStart`).
+The phone's keyboard (`assets/js/viewport.js`): on Android the viewport meta's
+`interactive-widget=resizes-content` makes the keyboard shrink the layout, so
+the app is laid out above it; iOS ignores that and pans the page, so every
+measurement of what one can see goes through `Viewport.box()` (the visual
+viewport). The page itself never scrolls; a pan left on it once the keyboard
+has gone is put back (`Viewport.settle`), since on iOS it left fixed dialogs
+drawn in one place and hit in another. Nothing changes the keyboard during a
+drag (closing it mid-drag resized the board under the finger). On iOS the
+viewport also gets `maximum-scale=1`, which stops the zoom into a small field
+while pinch zoom stays; elsewhere it would take pinch zoom away. A double tap
+never zooms (`touch-action: manipulation`). While a dialog is open the board
+under it takes no touches and its lists do not scroll, and a dialog's
+scrolling stops at its ends rather than passing on.
+
+Intuitive Drag & Drop, allowing seamless movement of cards between columns and reordering. While a card is dragged, a dashed marker of its own height shows where it will land, without any resizing or bounce; on drop the card settles into place (`.card-settle`: it comes down a few pixels with its shadow, never resized, so the list and the cards around it keep their size). A long list scrolls while a card is dragged near its top or bottom edge, the edges of the part one can see: with a phone's keyboard up, the list runs on under it (`DragDrop.startAutoScroll`). A card just added scrolls into view with the field below it, above a phone's keyboard, also when the keyboard opens or changes height (`KanbanApp.revealRange`). While the server saves it, the new card shows faint with a spinner (`.card-saving`) under a stand-in id (`tmp_`), then flashes once saved (`.just-added`). The board's in-place sync never removes such a card (a poll can arrive before the save), and if a redraw took it away anyway, the reply draws the saved card. A card still being saved cannot be opened or dragged. A drag leaves the keyboard as it is (closing it mid-drag made the board jump under the finger); the edges the list scrolls at are those of the visible part (`Viewport.box()`). Switching to another board starts at its first list (`scrollBoardToStart`).
 
 The app should be installable as a PWA. It should accept images and other data. When accepting data, it should allow the user to decide which board and list the new card should be placed on. When a service worker can intercept the share, it stays on the device (as it is, in IndexedDB, deleted once the page reads it) until a board is chosen, and on an end-to-end board it is encrypted in the browser and its content never reaches the server; on an ordinary board it becomes a card the server can read, like any other. Otherwise it falls back to a short-lived server inbox (sealed at rest, but readable by the server before a board is chosen).
 
@@ -30,7 +49,7 @@ the browser and the server stores only ciphertext. The board title stays
 plaintext so the sidebar can list boards without unlocking each one.
 
 ## Detailed Card Management:
-Checklists: Add, track, and complete sub-tasks within any card. A progress indicator provides quick visibility on task completion. When adding a checklist, it gets added immediately and can be renamed later When adding a checklist item, enter adds it, moving to the next item to enter.
+Checklists: Add, track, and complete sub-tasks within any card. A progress indicator provides quick visibility on task completion. When adding a checklist, it gets added immediately and can be renamed later; while the server saves it, a dashed row with a spinner stands in its place and "+ Checklist" is busy (`.checklist-saving`, `.btn.is-busy`; "Post" on a comment the same, a small button). When adding a checklist item, enter adds it, moving to the next item to enter.
 Cards have a main description, comments, and optional finish date. A card on the board is compact: the tick, the title, the 🌐 of a card that links somewhere and the finish date share the first line; labels, badges (description, checklist, comments, attachments) and people share one line under it (`buildCardEl`), wrapping only when they must.
 Cards can be archived and deleted with confirmations. Every board has an archive button showing previous archived cards, and the archive can be emptied in one go (`empty_archive`, after two confirmations). A list's ⋯ menu archives all its cards, and deleting a list asks twice.
 Minimize repaint when added or moving cards: add and move update the DOM in place (optimistic), the server call confirms silently, and a failure rolls back. Checklist items the same: adding, moving and deleting one is an op (`CardModal.queueItemOp`) shown at once and applied over every newer copy of the board until the server has it (`applyItemOps`); the ops go to the server one at a time, in order, each with the item's id as it is by then (a new item's real id, a moved item's new one); a poll does not replace a board with ops on their way (`Store.heldBoards`); a failed op reloads the boards. A new item not yet saved is shown faint and cannot be ticked or edited. A new item scrolls into view with the field below it, measured against the visible part of the screen, so on a phone it stays above the keyboard, also when the keyboard opens or changes height (`CardModal.revealNewItem`). An item emptied and confirmed (Enter or its ✓) is deleted; one left empty by clicking elsewhere keeps its text. A dragged item is held like a card: a lifted copy (not tilted) follows the pointer from where it was grabbed (`.item-drag-layer`), its row stays in the list as a dashed gap where it would land, the cursor is a closed hand throughout, and on release the copy glides into the gap. The drag takes the row as it is on screen when it starts (found again by the item's id): a hold or the first pixels of a mouse drag take a moment, and a redraw in between (a save, a poll) left the pressed row off the page, which showed the copy in the top left corner one word per line and dropped a second row for the item into the list.
@@ -358,9 +377,15 @@ These hold today and must not regress:
 - Passwords are bcrypt, min 12 chars; the master password generated by
   install.php is random and must be changed at first sign-in.
 - Board mutations go through `BoardService::persist()`, which refuses the write
-  if the stored version has moved on from the one this request loaded, and
-  also when the version the client claims is not that one (a client cannot
-  name a future version and slip a stale document past a concurrent change).
+  if the stored version has moved on from the one this request loaded. Most
+  actions say what to do (add this card, move that one, comment), are applied
+  to the board as it is now, and so work while others change the board: the
+  version the client claims is not checked for them, and a conflict (another
+  write in the same instant) is retried once by `ApiClient.send()`. The claim
+  is checked, and a stale one refused, where a stale view would do harm:
+  `seal_board_content`, `save_board_key` and `save_labels`
+  (`api/index.php`, `ApiClient.CLAIM_CHECKED`); there a client cannot name a
+  future version and slip a stale document past a concurrent change.
   A list id from a request must be one of the board's (`requireList`). The client stamps the version it last saw
   and `ApiClient` learns versions from responses, so call sites cannot forget.
   The check is inside the database transaction that performs the write.

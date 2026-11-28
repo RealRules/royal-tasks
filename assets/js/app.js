@@ -269,6 +269,7 @@ class KanbanApp {
       // Targeted in-place sync while the card is open - no full re-render, no flashing.
       this.modal.refreshChecklists();
       this.modal.labelsChanged();
+      this.modal.syncFromBoard();
       return;
     }
     if (change.type === "select") {
@@ -447,9 +448,9 @@ class KanbanApp {
    */
   static revealRange(first, last = first) {
     if (!first?.isConnected || !last?.isConnected) return;
-    const vv = window.visualViewport;
-    const vTop = (vv ? vv.offsetTop : 0) + 8;
-    const vBottom = (vv ? vv.offsetTop + vv.height : window.innerHeight) - 8;
+    const view = Viewport.box();
+    const vTop = view.top + 8;
+    const vBottom = view.bottom - 8;
     for (let sc = CardModal.scrollParent(first), n = 0; sc && n < 5; n++) {
       const doc = sc === document.scrollingElement;
       // A scroller moves only what is inside it (the list body holds the new

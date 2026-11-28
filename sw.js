@@ -4,7 +4,7 @@
    fallback. A cache-first worker will happily serve a stale stylesheet
    forever after a rebuild, which silently breaks the page; correctness of
    what you see beats saving a round trip on localhost. */
-const CACHE = "royal-kanban-v6";
+const CACHE = "royal-kanban-v7";
 const CORE = [
   "./",
   "./index.html",
@@ -16,6 +16,7 @@ const CORE = [
   "./assets/js/e2e.js",
   "./assets/js/store.js",
   "./assets/js/markdown.js",
+  "./assets/js/viewport.js",
   "./assets/js/dragdrop.js",
   "./assets/js/viewers.js",
   "./assets/js/card-modal.js",
