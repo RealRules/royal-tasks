@@ -18,8 +18,11 @@ moment and goes (`KanbanApp.setConnection`, `ApiClient.onNetwork`).
 Any mutation bumps a change counter, so a card move, a checklist item or a
 board rename appears on other members' screens within a few seconds. An open
 card follows along too: its checklists, labels, people, comments,
-attachments, title and description are brought up to date in place, each
-only when it changed and is not being edited there (`CardModal.syncFromBoard`).
+attachments, title, description, tick, finish date and title image are
+brought up to date in place, each only when it changed and is not being
+edited there (`CardModal.followBoard`, `syncFromBoard`). A conflict's live
+board is followed the same way: the dialog is never redrawn for it, which
+emptied the comment box and any field half written.
 Several people can add, move and remove cards on one board at the same time
 (see `persist()` under Security invariants).
 

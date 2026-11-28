@@ -535,6 +535,22 @@ const WATCH_LOGIN = () => {
     .then(() => true, () => false);
   ok(live, "another client's comment appears in the open card without reopening it");
 
+  // A conflict hands back the live board: the open card follows it in
+  // place, and a comment being written stays in its box.
+  await q2.evaluate((bid, cid) => window.app.api.call('add_comment', { boardId: bid, cardId: cid, text: 'During a conflict' }), setup.boardId, openId);
+  await p.type('#cm-comment', 'Half a thought');
+  const kept = await p.evaluate(async (bid) => {
+    const dialog = document.querySelector('#card-modal .modal-card');
+    const live = (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid);
+    window.app.api.onConflict(live);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return { draft: document.getElementById('cm-comment')?.value, same: document.querySelector('#card-modal .modal-card') === dialog,
+      shown: /During a conflict/.test(document.getElementById('cm-comments')?.textContent || '') };
+  }, setup.boardId);
+  ok(kept.draft === 'Half a thought' && kept.same, 'a conflict does not redraw the card: the comment being written stays', JSON.stringify(kept));
+  ok(kept.shown, "and the live board's new comment shows");
+  await p.evaluate(() => { document.getElementById('cm-comment').value = ''; });
+
   // A checklist on its way shows a spinner row, then the checklist.
   const before = await p.evaluate(() => document.querySelectorAll('#cm-checklists .cm-checklist').length);
   await p.click('#cm-add-list');

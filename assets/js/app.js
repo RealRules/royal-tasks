@@ -247,7 +247,8 @@ class KanbanApp {
         this.store.version = 0; // force the next poll to re-sync everything
       }
       this.render();
-      if (this.modal.cardId) this.modal.render();
+      // The open card follows in place: a redraw lost what was being typed.
+      if (this.modal.cardId) this.modal.followBoard();
     };
     // The session identity changed under us (another tab signed in as someone
     // else). Never replay the pending action as that user — reload so the page
@@ -267,9 +268,7 @@ class KanbanApp {
     if (change.type !== "boards" && change.type !== "select") return;
     if (change.type === "boards" && this.modal.cardId) {
       // Targeted in-place sync while the card is open - no full re-render, no flashing.
-      this.modal.refreshChecklists();
-      this.modal.labelsChanged();
-      this.modal.syncFromBoard();
+      this.modal.followBoard();
       return;
     }
     if (change.type === "select") {

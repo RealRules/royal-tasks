@@ -197,11 +197,40 @@ class CardModal {
     if (CardModal.attachmentsSig(card) !== this.shownAttachments) this.refreshAttachments();
     const title = this.root.querySelector("#cm-title");
     if (title && document.activeElement !== title && title.value !== card.title) title.value = card.title;
+    const done = !!card.completed;
+    const check = this.root.querySelector("#cm-complete");
+    if (check && check.getAttribute("aria-checked") !== String(done)) {
+      check.setAttribute("aria-checked", String(done));
+      check.title = done ? "Mark incomplete" : "Mark complete";
+      check.setAttribute("aria-label", check.title);
+    }
+    const due = this.root.querySelector("#cm-due");
+    if (due && document.activeElement !== due) {
+      const dueVal = card.dueDate ? String(card.dueDate).slice(0, 10) : "";
+      if (due.value !== dueVal) due.value = dueVal;
+      due.className = `input cm-due ${KanbanApp.dueClass(dueVal, done)}`;
+    }
+    this.refreshCover();
     if (!this.descEditing && (card.description || "") !== this.shownDescription) {
       this.shownDescription = card.description || "";
       const view = this.root.querySelector("#cm-desc-view");
       if (view) this.renderRichInto(view, card.description);
     }
+  }
+
+  /**
+   * Follow a newer copy of the board with this card open (a poll, a
+   * conflict's live board): everything is brought in line in place, and
+   * nothing being typed is touched. Never a redraw of the dialog, which
+   * emptied the comment box and any field half written. A card that is
+   * gone closes the dialog.
+   */
+  followBoard() {
+    if (!this.cardId) return;
+    if (!this.card) { this.close({ save: false }); return; }
+    this.refreshChecklists();
+    this.labelsChanged();
+    this.syncFromBoard();
   }
 
   static commentsSig(card) {
