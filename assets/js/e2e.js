@@ -390,6 +390,7 @@ class RKE2E {
     if (!RKE2E.enabled) return params;
     if (action === "import_into_board") return this.sealImport(params);
     if (action === "save_labels") return this.sealLabels(params);
+    if (action === "move_card_to_board") return this.sealMove(params);
     const fields = RKE2E.FIELD_MAP[action];
     if (!fields || !params || !params.boardId) return params;
     const board = this.boardFor(params.boardId);
@@ -457,9 +458,41 @@ class RKE2E {
     };
   }
 
+  /**
+   * A card moved to another board carries its text as it is to be stored
+   * there (`content`: title, description, and checklist titles, items and
+   * comments by their ids). For an end-to-end target every piece is sealed
+   * under that board's key here; a locked target refuses. A readable target
+   * gets it readable: moving off an end-to-end board is the user's choice,
+   * and the dialog warns before it.
+   */
+  sealMove(params) {
+    if (!params?.content) return params;
+    const target = this.boardFor(params.toBoardId);
+    if (!this.isEncrypted(target)) return params;
+    if (!this.isUnlocked(params.toBoardId)) throw new Error("The other board is locked. Unlock it first.");
+    const c = this.crypto;
+    const key = this.keys.get(params.toBoardId);
+    const aad = c.contentAad(params.toBoardId);
+    const seal = (v) => c.encryptText(String(v ?? ""), key, aad);
+    const map = (o) => Object.fromEntries(Object.entries(o || {}).map(([id, v]) => [id, seal(v)]));
+    const s = params.content;
+    return {
+      ...params,
+      content: {
+        title: seal(s.title),
+        description: seal(s.description),
+        checklists: map(s.checklists),
+        items: map(s.items),
+        comments: map(s.comments),
+      },
+    };
+  }
+
   /** Decrypt board documents in a response before the app stores them. */
   afterReceive(action, data) {
     if (!RKE2E.enabled || !data) return data;
+    if (data.target) this.decryptBoard(data.target);
     if (Array.isArray(data.boards)) data.boards.forEach((b) => this.decryptBoard(b));
     // decryptBoard() already walks every card, checklist, item and comment in
     // the board. Decrypting data.card as well would run the cipher a second

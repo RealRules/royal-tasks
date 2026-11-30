@@ -42,6 +42,18 @@ class Store {
     }
     this.emit({ type: "boards" });
   }
+  /**
+   * A write of ours answered with the server's change counter. The next poll
+   * asks for what changed since `version`, so it may move up only when our
+   * write was the one change since then (every write moves it by one).
+   * Taking the reply's number whatever it was skipped someone else's change
+   * made just before ours: the poll said "nothing new" and their card edit
+   * never showed.
+   */
+  noteWrite(version) {
+    if (typeof version === "number" && version === this.version + 1) this.version = version;
+  }
+
   selectBoard(id) {
     this.activeBoardId = id;
     localStorage.setItem("rk.board", id || "");

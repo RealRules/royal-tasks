@@ -20,6 +20,14 @@ class CardModal {
     });
     window.addEventListener("focus", refocus);
     document.addEventListener("visibilitychange", refocus);
+    // The app going to the background or being closed: deletes not yet sent
+    // go now (a phone may never bring the page back). A desktop browser also
+    // asks before leaving while item changes are still on their way.
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") this.flushItemDeletes(); });
+    window.addEventListener("pagehide", () => this.flushItemDeletes());
+    window.addEventListener("beforeunload", (e) => {
+      if (this.itemOps?.length) { this.flushItemDeletes(); e.preventDefault(); e.returnValue = ""; }
+    });
     /** "boardId|itemId" => { boardId, itemId, done, seq }: ticks not yet confirmed. */
     this.pendingToggles = new Map();
     this.toggleSeq = 0;
@@ -86,7 +94,7 @@ class CardModal {
     try {
       const d = await this.app.api.call("update_card", { boardId, cardId, ...fields });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.app.refreshCardFace(boardId, cardId);
       if (fields.title || fields.description) this.app.maybeFetchCover(boardId, cardId);
     } catch (e) {
@@ -196,7 +204,10 @@ class CardModal {
     }
     if (CardModal.attachmentsSig(card) !== this.shownAttachments) this.refreshAttachments();
     const title = this.root.querySelector("#cm-title");
-    if (title && document.activeElement !== title && title.value !== card.title) title.value = card.title;
+    if (title && document.activeElement !== title && title.value !== card.title) {
+      title.value = card.title;
+      CardModal.fitTitle(title);
+    }
     const done = !!card.completed;
     const check = this.root.querySelector("#cm-complete");
     if (check && check.getAttribute("aria-checked") !== String(done)) {
@@ -231,6 +242,236 @@ class CardModal {
     this.refreshChecklists();
     this.labelsChanged();
     this.syncFromBoard();
+  }
+
+  /**
+   * Move this card to a list on another board (the card's ⋯ menu). A small
+   * dialog over the card offers the boards this user can edit and their
+   * lists (a locked end-to-end board is listed but cannot be chosen until it
+   * is unlocked); the card goes to the top of the chosen list, the dialog
+   * closes, and a toast offers to open that board.
+   *
+   * Between two ordinary boards the server does it all. With an end-to-end
+   * board on either side the browser does what the server cannot: it sends
+   * the card's text as it is to be stored on the other board (sealed for it
+   * by RKE2E.sealMove when that board is end-to-end) and the other board's
+   * label ids; the server makes the copy; the browser then uploads each
+   * file again to the new card (decrypted from this board, encrypted for
+   * the other where it is end-to-end), puts the title image back, and only
+   * then deletes this card. Moving off an end-to-end board onto an ordinary
+   * one makes the card readable to the server: the dialog warns first.
+   */
+  async moveToBoard(cardId) {
+    const from = this.board;
+    if (!from || !this.editable) return;
+    const e2e = this.app.e2e;
+    const enc = (b) => !!e2e?.isEncrypted(b);
+    const boards = this.store.boards.filter((b) => b.id !== from.id
+      && (b.myRole === "edit" || b.myRole === "admin") && (b.lists || []).length);
+    if (!boards.length) {
+      this.app.toast("There is no other board you can edit.", true);
+      return;
+    }
+    const root = document.getElementById("confirm-modal");
+    const returnFocus = document.activeElement;
+    root.innerHTML = `
+      <div class="modal-backdrop absolute inset-0" data-move-cancel></div>
+      <div class="modal-card relative panel panel-strong w-full max-w-sm p-5">
+        <h2 class="font-bold text-base">Move card to another board</h2>
+        <label class="micro block mt-3" for="mv-board">Board</label>
+        <select id="mv-board" class="select mt-1"></select>
+        <label class="micro block mt-3" for="mv-list">List</label>
+        <select id="mv-list" class="select mt-1"></select>
+        <p class="text-xs mt-3" style="color:var(--muted)">It goes to the top of that list, with its checklists, comments and files. Labels and people come along where the other board has them.</p>
+        <p id="mv-warn" class="text-xs mt-2 font-semibold" style="color:var(--danger)" hidden></p>
+        <div class="flex justify-end gap-2 mt-4">
+          <button class="btn btn-ghost" type="button" data-move-cancel>Cancel</button>
+          <button class="btn btn-primary" type="button" id="mv-ok">Move</button>
+        </div>
+      </div>`;
+    const boardSel = root.querySelector("#mv-board"), listSel = root.querySelector("#mv-list");
+    for (const b of boards) {
+      const locked = !!e2e?.isLocked(b);
+      const o = new Option(`${b.title || "Untitled board"}${enc(b) ? (locked ? " (locked: unlock it first)" : " 🔒") : ""}`, b.id);
+      o.disabled = locked;
+      boardSel.append(o);
+    }
+    if (boardSel.selectedOptions[0]?.disabled) {
+      const first = [...boardSel.options].find((o) => !o.disabled);
+      if (first) boardSel.value = first.value;
+    }
+    const okBtn = root.querySelector("#mv-ok"), warn = root.querySelector("#mv-warn");
+    const fillLists = () => {
+      const b = boards.find((x) => x.id === boardSel.value);
+      const usable = !!b && !e2e?.isLocked(b);
+      listSel.replaceChildren(...(usable ? b.lists : []).map((l) => new Option(l.title || "Untitled list", l.id)));
+      okBtn.disabled = !usable;
+      // Off an end-to-end board onto an ordinary one: say what that means.
+      const exposes = usable && enc(from) && !enc(b);
+      warn.hidden = !exposes;
+      warn.textContent = exposes
+        ? "This board is end-to-end encrypted; that one is not. Moved there, the card's text, comments and files become readable to the server."
+        : "";
+      okBtn.textContent = exposes ? "Move and decrypt" : "Move";
+      okBtn.classList.toggle("btn-danger", exposes);
+      okBtn.classList.toggle("btn-primary", !exposes);
+    };
+    boardSel.addEventListener("change", fillLists);
+    fillLists();
+    root.classList.remove("hidden");
+    root.classList.add("flex");
+    boardSel.focus();
+    const choice = await new Promise((resolve) => {
+      const done = (v) => {
+        document.removeEventListener("keydown", onKey, true);
+        root.classList.add("hidden");
+        root.classList.remove("flex");
+        root.innerHTML = "";
+        resolve(v);
+      };
+      // Capture phase, so Esc here does not also close the card beneath.
+      const onKey = (e) => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
+        // Enter on the warning's button is a deliberate press; elsewhere it
+        // moves only when no warning stands.
+        else if (e.key === "Enter" && e.target.tagName !== "BUTTON" && warn.hidden && !okBtn.disabled) {
+          e.preventDefault(); e.stopPropagation(); done({ boardId: boardSel.value, listId: listSel.value });
+        }
+      };
+      document.addEventListener("keydown", onKey, true);
+      okBtn.addEventListener("click", () => { if (!okBtn.disabled) done({ boardId: boardSel.value, listId: listSel.value }); });
+      root.querySelectorAll("[data-move-cancel]").forEach((el) => el.addEventListener("click", () => done(null)));
+    });
+    if (!choice?.boardId || !choice.listId) { if (returnFocus?.isConnected) returnFocus.focus(); return; }
+    const target = boards.find((b) => b.id === choice.boardId);
+    const byBrowser = enc(from) || enc(target);
+    const params = { boardId: from.id, cardId, toBoardId: choice.boardId, toListId: choice.listId };
+    const card = (from.cards || []).find((c) => c.id === cardId);
+    if (!card) return;
+    if (byBrowser) {
+      // The text as it is now, with what is typed in the dialog and not yet saved.
+      const typedTitle = this.cardId === cardId ? this.root.querySelector("#cm-title")?.value.trim() : "";
+      const typedDesc = this.cardId === cardId && this.descEditing
+        ? this.sanitizeHtml(this.root.querySelector("#cm-desc-edit")?.innerHTML || "") : null;
+      const content = { title: typedTitle || card.title, description: typedDesc ?? (card.description || ""), checklists: {}, items: {}, comments: {} };
+      for (const k of card.checklists || []) {
+        content.checklists[k.id] = k.title || "";
+        for (const t of k.items || []) content.items[t.id] = t.text || "";
+      }
+      for (const m of card.comments || []) content.comments[m.id] = m.text || "";
+      params.content = content;
+      params.labelIds = CardModal.matchLabels(card, from, target);
+    }
+    // Anything typed in the card is saved first (it goes along, and stays
+    // if the move fails).
+    if (this.cardId === cardId) { try { this.flush(); } catch (e) { console.error(e); } }
+    if (this.cardId === cardId) this.close({ save: false });
+    // While it moves: a toast with a bar that says which step it is on, and
+    // the card on the board faint with a spinner (as a card being saved),
+    // until it goes. A failure puts the card back as it was.
+    const progress = this.app.progressToast("Moving the card…");
+    const cardEl = () => document.querySelector(`#lists .card[data-card-id="${CSS.escape(cardId)}"]`);
+    cardEl()?.classList.add("card-saving");
+    const steps = byBrowser ? 2 + (card.attachments || []).length : 1;
+    try {
+      progress.update(byBrowser ? (enc(target) ? "Encrypting and copying the card…" : "Copying the card…") : "Moving the card…", 0.1 / steps);
+      const d = await this.app.api.call("move_card_to_board", params);
+      if (d.target) this.store.updateBoardInPlace(d.target, true);
+      if (d.finish) {
+        this.store.updateBoardInPlace(d.board, true); // the original stays until its files are across
+        cardEl()?.classList.add("card-saving");
+        await this.finishMove(from.id, card, choice.boardId, d.card?.id, (text, part) => progress.update(text, part / steps));
+      } else if (d.board) {
+        this.store.updateBoardInPlace(d.board);
+      }
+      this.store.noteWrite(d.version);
+      progress.done("Card moved.");
+      this.app.toast(`Moved to "${target?.title || "the other board"}".`, false, {
+        action: "Open board", onAction: () => this.store.selectBoard(choice.boardId),
+      });
+    } catch (e) {
+      cardEl()?.classList.remove("card-saving");
+      progress.fail(e.message);
+    }
+  }
+
+  /**
+   * The browser's part of a move that involves an end-to-end board, once the
+   * server has made the new card: each file uploaded again to it, the title
+   * image set, and only then the original card deleted. Anything that fails
+   * before the delete leaves the original where it was.
+   */
+  async finishMove(fromId, card, toId, newCardId, progress) {
+    if (!newCardId) throw new Error("The card was not copied.");
+    try {
+      await this.moveFiles(fromId, card, toId, newCardId, progress);
+    } catch (e) {
+      throw new Error(`The card was copied to the other board, but not all of it went across (${e.message}). The original is kept, so nothing is lost.`);
+    }
+    const n = (card.attachments || []).length;
+    progress?.("Removing the original…", 1 + n);
+    const d = await this.app.api.call("delete_card", { boardId: fromId, cardId: card.id });
+    this.store.updateBoardInPlace(d.board);
+    this.store.noteWrite(d.version);
+  }
+
+  async moveFiles(fromId, card, toId, newCardId, progress) {
+    const atts = card.attachments || [];
+    let n = 0;
+    // progress(text, steps done): the copy was step 1, each file one more.
+    const encTarget = !!this.app.e2e?.isEncrypted(this.store.boards.find((b) => b.id === toId));
+    for (const a of atts) {
+      const at = ++n;
+      const label = `Moving file ${at} of ${atts.length} (${a.name || "attachment"})`;
+      progress?.(`${label}…`, at);
+      const bytes = await this.attachmentBytes(fromId, a);
+      const file = new File([bytes], a.name || "attachment", { type: CardModal.mimeOf(a) });
+      const before = new Set((this.findCard(toId, newCardId)?.attachments || []).map((x) => x.id));
+      await this.app.uploadAttachments(toId, newCardId, [file], {
+        onProgress: ({ fraction }) => progress?.(`${label}${encTarget ? ", encrypted" : ""}… ${Math.round(fraction * 100)}%`, at + fraction * 0.95),
+      });
+      const made = (this.findCard(toId, newCardId)?.attachments || []).find((x) => !before.has(x.id));
+      if (made && card.cover === a.id) {
+        const u = await this.app.api.call("set_cover", { boardId: toId, cardId: newCardId, attachmentId: made.id });
+        this.store.updateBoardInPlace(u.board, true);
+      }
+    }
+  }
+
+  findCard(boardId, cardId) {
+    return this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId) || null;
+  }
+
+  /** An attachment's bytes as they are, decrypted first when it was encrypted in the browser. */
+  async attachmentBytes(boardId, att) {
+    const res = await fetch(att.url, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`Could not read the file "${att.name || "attachment"}".`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!att.encrypted) return bytes;
+    const e2e = this.app.e2e;
+    if (!e2e?.isUnlocked(boardId)) throw new Error("Unlock the board first.");
+    return e2e.crypto.decryptBytes(bytes, e2e.keyFor(boardId), e2e.crypto.attachmentAad(boardId, att.id));
+  }
+
+  /** The other board's labels for this card's: the same name and colour, else the same name. */
+  static matchLabels(card, from, to) {
+    const mine = new Map((from.labels || []).map((l) => [l.id, l]));
+    const out = [];
+    for (const id of card.labels || []) {
+      const l = mine.get(id);
+      if (!l) continue;
+      const same = (to.labels || []).find((x) => (x.name || "") === (l.name || "") && String(x.color).toLowerCase() === String(l.color).toLowerCase())
+        || (l.name ? (to.labels || []).find((x) => x.name === l.name) : null);
+      if (same && !out.includes(same.id)) out.push(same.id);
+    }
+    return out;
+  }
+
+  /** Grow the title box to fit its text, so a long title shows whole. */
+  static fitTitle(t) {
+    if (!t || t.tagName !== "TEXTAREA") return;
+    t.style.height = "auto";
+    t.style.height = `${t.scrollHeight + (t.offsetHeight - t.clientHeight)}px`;
   }
 
   static commentsSig(card) {
@@ -380,7 +621,7 @@ class CardModal {
     try {
       const d = await this.app.api.call("set_cover", { boardId: this.board.id, cardId, attachmentId });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.app.refreshCardFace(this.board.id, cardId);
       this.refreshCover();
       return true;
@@ -496,7 +737,7 @@ class CardModal {
       try {
         const d = await this.app.api.call("update_card", { boardId: p.boardId, cardId, dueDate: p.value });
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
       } catch (e) {
         const c = this.store.boards.find((b) => b.id === p.boardId)?.cards?.find((x) => x.id === cardId);
         if (c && !e.conflict) c.dueDate = p.before;
@@ -696,6 +937,63 @@ class CardModal {
     return this.itemChain;
   }
 
+  /**
+   * Delete a checklist item: its row slides out to the right and folds
+   * away (a quarter second, nothing to wait for or confirm), then the
+   * delete is queued like any item op. A second click on a row already
+   * going does nothing.
+   */
+  deleteItem(checklistId, itemId) {
+    const row = this.root.querySelector(`#cm-checklists .check-item[data-item-row="${CSS.escape(itemId)}"]`);
+    const queue = () => this.queueItemOp({ kind: "delete", checklistId, itemId });
+    if (!row || typeof row.animate !== "function") { queue(); return; }
+    if (row.dataset.leaving) return;
+    row.dataset.leaving = "1";
+    row.classList.add("item-leaving");
+    const h = row.getBoundingClientRect().height;
+    const anim = row.animate([
+      { opacity: 1, transform: "none", height: `${h}px` },
+      { opacity: 0, transform: "translateX(28px)", height: `${h}px`, offset: 0.55 },
+      { opacity: 0, transform: "translateX(28px)", height: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", marginBottom: "0px" },
+    ], { duration: 260, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" });
+    let done = false;
+    const go = () => { if (!done) { done = true; queue(); } };
+    anim.onfinish = go;
+    anim.oncancel = go;
+    setTimeout(go, 400); // a row redrawn away mid-animation never finishes it
+  }
+
+  /**
+   * Item deletes still waiting (or on their way) when the page is hidden or
+   * closed: sent at once, one request per card, as a keepalive request that
+   * outlives the page. Deleting is idempotent (an id already gone is
+   * skipped), so the queue sending them again later does no harm. Without
+   * this, closing the app right after deleting many items left the ones not
+   * yet sent on the card.
+   */
+  flushItemDeletes() {
+    const groups = new Map();
+    for (const op of this.itemOps || []) {
+      if (op.kind !== "delete") continue;
+      const id = this.resolveItemId(op.itemId);
+      if (String(id).startsWith("tmp_")) continue;
+      const key = `${op.boardId}|${op.cardId}`;
+      if (!groups.has(key)) groups.set(key, { boardId: op.boardId, cardId: op.cardId, itemIds: [] });
+      groups.get(key).itemIds.push(id);
+    }
+    // Rows still sliding out have not been queued yet.
+    if (this.board && this.cardId) {
+      for (const row of this.root.querySelectorAll("#cm-checklists .check-item.item-leaving")) {
+        const id = this.resolveItemId(row.dataset.itemRow);
+        if (String(id).startsWith("tmp_")) continue;
+        const key = `${this.board.id}|${this.cardId}`;
+        if (!groups.has(key)) groups.set(key, { boardId: this.board.id, cardId: this.cardId, itemIds: [] });
+        groups.get(key).itemIds.push(id);
+      }
+    }
+    for (const g of groups.values()) this.app.api.beacon("delete_items", g);
+  }
+
   /** Apply the ops not yet saved to the cards in the store, each card object once per op. */
   applyItemOps() {
     if (!this.itemOps?.length) return;
@@ -733,9 +1031,23 @@ class CardModal {
   }
 
   async sendItemOp(op) {
+    // Already sent with the delete before it (see below).
+    if (op.batched) return;
     const api = this.app.api;
     const base = { boardId: op.boardId, cardId: op.cardId };
     let failed = false;
+    // A run of deletes on one card goes in one request: one at a time, each
+    // saving and returning the whole board, a quick run of deletes took
+    // many seconds to reach the server.
+    let batch = [op];
+    if (op.kind === "delete") {
+      const at = this.itemOps.indexOf(op);
+      for (const x of this.itemOps.slice(at + 1)) {
+        if (x.kind !== "delete" || x.boardId !== op.boardId || x.cardId !== op.cardId) break;
+        batch.push(x);
+      }
+      batch.forEach((x) => { x.batched = x !== op; });
+    }
     try {
       let d = null;
       if (op.kind === "add") {
@@ -744,28 +1056,32 @@ class CardModal {
         const k = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === op.checklistId);
         const made = k?.items?.[k.items.length - 1];
         if (made) this.itemIds.set(op.tempId, made.id);
+      } else if (op.kind === "delete") {
+        // A new item that never got saved is simply gone.
+        const ids = batch.map((x) => this.resolveItemId(x.itemId)).filter((id) => !String(id).startsWith("tmp_"));
+        if (ids.length === 1 && batch.length === 1) {
+          d = await api.call("delete_item", { ...base, checklistId: op.checklistId, itemId: ids[0] });
+        } else if (ids.length) {
+          d = await api.call("delete_items", { ...base, itemIds: ids });
+        }
       } else {
         const id = this.resolveItemId(op.itemId);
         if (!String(id).startsWith("tmp_")) { // a new item that never got saved is simply gone
-          if (op.kind === "delete") {
-            d = await api.call("delete_item", { ...base, checklistId: op.checklistId, itemId: id });
-          } else {
-            d = await api.call("move_item", { ...base, checklistId: op.fromChecklistId, itemId: id, toChecklistId: op.toChecklistId, toIndex: op.toIndex });
-            if (op.fromChecklistId !== op.toChecklistId) {
-              const moved = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === op.toChecklistId)?.items?.[op.toIndex];
-              if (moved && moved.id !== id) this.itemIds.set(id, moved.id);
-            }
+          d = await api.call("move_item", { ...base, checklistId: op.fromChecklistId, itemId: id, toChecklistId: op.toChecklistId, toIndex: op.toIndex });
+          if (op.fromChecklistId !== op.toChecklistId) {
+            const moved = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === op.toChecklistId)?.items?.[op.toIndex];
+            if (moved && moved.id !== id) this.itemIds.set(id, moved.id);
           }
         }
       }
-      this.itemOps = this.itemOps.filter((x) => x !== op);
+      this.itemOps = this.itemOps.filter((x) => !batch.includes(x));
       if (d?.board) {
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
       }
     } catch (e) {
       failed = true;
-      this.itemOps = this.itemOps.filter((x) => x !== op);
+      this.itemOps = this.itemOps.filter((x) => !batch.includes(x));
       this.app.toast(e.message, true);
     }
     if (!this.itemOps.some((x) => x.boardId === op.boardId)) this.store.heldBoards.delete(op.boardId);
@@ -1065,7 +1381,7 @@ class CardModal {
     const boardId = this.board.id, cardId = card.id;
     this.app.api.call("fetch_item_link", { boardId, cardId, checklistId: next.checklistId, itemId: next.itemId })
       .then((d) => {
-        if (d?.board) { this.store.updateBoardInPlace(d.board, true); if (d.version) this.store.version = d.version; }
+        if (d?.board) { this.store.updateBoardInPlace(d.board, true); if (d.version) this.store.noteWrite(d.version); }
       })
       .catch(() => {}) // unreachable or throttled: the address stays as it is
       .finally(() => {
@@ -1608,10 +1924,10 @@ class CardModal {
       <!-- One row, centred on each other: the tick, the title and the actions
            line up whatever the fonts. It stays at the top while the card
            scrolls, so ✕ is always at hand. -->
-      <div class="cm-head flex items-center gap-2">
+      <div class="cm-head flex items-start gap-2">
         <button class="card-check lg" id="cm-complete" role="checkbox" aria-checked="${done}"
                 title="${done ? "Mark incomplete" : "Mark complete"}" aria-label="${done ? "Mark incomplete" : "Mark complete"}" ${ro}>✓</button>
-        <input id="cm-title" class="input input-bare cm-title flex-1 min-w-0 font-bold text-lg" value="${this.esc(card.title)}" aria-label="Card title" ${ro} />
+        <textarea id="cm-title" class="input input-bare cm-title flex-1 min-w-0 font-bold text-lg" rows="1" aria-label="Card title" ${ro}>${this.esc(card.title)}</textarea>
         <a class="card-link lg" id="cm-title-link" hidden target="_blank" rel="noopener noreferrer"
            title="Open link" aria-label="Open link in a new tab">🌐</a>
         <div class="menu">
@@ -1620,6 +1936,9 @@ class CardModal {
           <div class="menu-panel" id="cm-menu" role="menu" hidden>
             <button class="menu-item" role="menuitem" id="cm-archive" ${ro}>
               <span class="menu-icon" aria-hidden="true">📦</span>${card.archived ? "Unarchive" : "Archive"}
+            </button>
+            <button class="menu-item" role="menuitem" id="cm-move-board" ${ro}>
+              <span class="menu-icon" aria-hidden="true">↗</span>Move to another board…
             </button>
             <button class="menu-item danger" role="menuitem" id="cm-delete" ${ro}>
               <span class="menu-icon" aria-hidden="true">✕</span>Delete card
@@ -1709,8 +2028,7 @@ class CardModal {
       <div class="micro mt-4">Comments</div>
       <div id="cm-comments" class="flex flex-col gap-2 mt-1">${this.commentsHtml(card)}</div>
       <div class="flex items-end gap-2 mt-2">
-        <textarea class="input cm-comment-input flex-1" id="cm-comment" rows="1" placeholder="Write a comment… (Shift+Enter for a new line)"></textarea>
-        <button class="btn btn-primary btn-sm" id="cm-send-comment">Post</button>
+        <textarea class="input cm-comment-input flex-1" id="cm-comment" rows="1" placeholder="Write a comment… (Enter posts)" title="Enter posts the comment; Shift+Enter starts a new line"></textarea>
       </div>
 
       <div id="cm-history" ${history ? "" : "hidden"}>
@@ -1755,7 +2073,20 @@ class CardModal {
       if (f) f.hidden = encryptedBoard || !KanbanApp.cardUrl(title, description);
     };
     syncLinkish(card.title);
-    q("#cm-title")?.addEventListener("input", () => syncLinkish(q("#cm-title").value));
+    q("#cm-title")?.addEventListener("input", () => {
+      const t = q("#cm-title");
+      // A title is one line, however long: a pasted line break becomes a space.
+      if (/[\r\n]/.test(t.value)) {
+        const at = t.selectionStart;
+        t.value = t.value.replace(/\s*[\r\n]+\s*/g, " ");
+        t.setSelectionRange(at, at);
+      }
+      CardModal.fitTitle(t);
+      syncLinkish(t.value);
+    });
+    CardModal.fitTitle(q("#cm-title"));
+    // The dialog's width settles after it opens (and changes with the window).
+    requestAnimationFrame(() => CardModal.fitTitle(q("#cm-title")));
     this.refreshCover();
     q("#cm-cover-set")?.addEventListener("click", () => this.openCoverPicker(card.id));
     q("#cm-cover-remove")?.addEventListener("click", () => this.setCover(card.id, ""));
@@ -1889,6 +2220,7 @@ class CardModal {
       if (this.cardId === card.id) this.close({ save: false });
       this.app.deleteCard(boardId, card.id);
     });
+    q("#cm-move-board")?.addEventListener("click", () => this.moveToBoard(card.id));
     q("#cm-archive")?.addEventListener("click", async () => {
       const archived = !card.archived;
       if (!(await this.app.confirmDialog(`${archived ? "Archive" : "Restore"} this card?`, { okLabel: archived ? "Archive" : "Restore" }))) return;
@@ -1929,18 +2261,18 @@ class CardModal {
     this.bindChecklists(card);
     this.bindAttachmentList(card);
     this.bindUploader(card);
-    // A comment may run over several lines: Enter posts, Shift+Enter starts
-    // a new line, and the box grows with what is typed.
+    // A comment may run over several lines: Enter posts (as does the box's
+    // ✓; there is no Post button), Shift+Enter starts a new line, and the
+    // box grows with what is typed. While it is sent the box is faint with
+    // a spinner, and keeps its text until the server has it.
     const grow = (ta) => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 240)}px`; };
     q("#cm-comment")?.addEventListener("input", (e) => grow(e.target));
-    q("#cm-comment")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); q("#cm-send-comment")?.click(); }
-    });
-    q("#cm-send-comment")?.addEventListener("click", async () => {
+    const postComment = async () => {
       const inp = q("#cm-comment");
-      const post = q("#cm-send-comment");
-      if (!inp.value.trim() || post?.classList.contains("is-busy")) return;
-      post?.classList.add("is-busy");
+      const wrap = inp?.closest(".done-wrap") || inp;
+      if (!inp?.value.trim() || wrap.classList.contains("is-posting")) return;
+      wrap.classList.add("is-posting");
+      inp.readOnly = true;
       try {
         const before = new Set((this.card?.comments || []).map((m) => m.id));
         const d = await api.call("add_comment", { boardId: this.board.id, cardId: card.id, text: inp.value });
@@ -1953,7 +2285,13 @@ class CardModal {
         const added = (this.card?.comments || []).find((m) => !before.has(m.id));
         this.refreshComments(added?.id);
       } catch (e) { this.app.toast(e.message, true); }
-      finally { post?.classList.remove("is-busy"); }
+      finally {
+        inp.readOnly = false;
+        wrap.classList.remove("is-posting");
+      }
+    };
+    q("#cm-comment")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); postComment(); }
     });
     this.bindComments();
 
@@ -1968,7 +2306,7 @@ class CardModal {
       onDone: () => {
         if (!q("#cm-comment")?.value.trim()) return;
         this.commentDone = true;
-        q("#cm-send-comment")?.click();
+        postComment();
         setTimeout(() => { this.commentDone = false; }, 10000);
       },
     });
@@ -2039,7 +2377,7 @@ class CardModal {
       try {
         const d = await this.app.api.call("edit_comment", { boardId, cardId, commentId, text });
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
       } catch (e) {
         const now = (this.store.boards.find((b) => b.id === boardId)?.cards || []).find((c) => c.id === cardId)
           ?.comments?.find((x) => x.id === commentId);
@@ -2073,7 +2411,7 @@ class CardModal {
       try {
         const d = await this.app.api.call("delete_comment", { boardId, cardId, commentId: b.dataset.delComment });
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
         this.app.refreshCardFace(boardId, cardId);
         this.refreshComments();
       } catch (e) { this.app.toast(e.message, true); }
@@ -2171,7 +2509,7 @@ class CardModal {
       this.toggleItem(card.id, c.dataset.checklist, c.dataset.toggleItem, c.checked);
     }));
     this.root.querySelectorAll("[data-del-item]").forEach((b) => b.addEventListener("click", () => {
-      this.queueItemOp({ kind: "delete", checklistId: b.dataset.checklist, itemId: b.dataset.delItem });
+      this.deleteItem(b.dataset.checklist, b.dataset.delItem);
     }));
     this.root.querySelectorAll("[data-edit-item]").forEach((span) => span.addEventListener("click", (e) => {
       if (e.target.closest("a")) return; // a link in the item opens, it does not edit
@@ -2418,7 +2756,7 @@ class CardModal {
       (input.closest(".done-wrap") || input).remove();
       span.hidden = false;
       if (save && confirm && !text) {
-        this.queueItemOp({ kind: "delete", checklistId, itemId });
+        this.deleteItem(checklistId, itemId);
         return;
       }
       if (!save || !text || text === before) return;
@@ -2429,7 +2767,7 @@ class CardModal {
       try {
         const d = await this.app.api.call("rename_item", { boardId: this.board.id, cardId, checklistId, itemId, text });
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
         this.app.refreshCardFace(this.board.id, cardId);
         if (this.card) this.ensureItemLinks(this.card);
       } catch (e) {

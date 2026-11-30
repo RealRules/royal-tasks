@@ -424,6 +424,21 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   .input.input-bare:disabled { background: transparent; color: var(--ink); cursor: default; }
   /* The card dialog's title: plain text that edits in place, no box. */
   .input.input-bare.cm-title { padding-left: 0; padding-right: 0; min-height: 36px; }
+  /* The card's title in its dialog wraps onto as many lines as it needs
+     (a textarea that grows, CardModal.fitTitle); Enter still closes. */
+  textarea.cm-title {
+    display: block;
+    resize: none;
+    max-height: 40vh;
+    overflow-y: auto;
+    line-height: 1.3;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    overflow-wrap: anywhere;
+  }
+  /* The title row lines up on the title's first line, however many it has. */
+  .cm-head > .card-check.lg { margin-top: 7px; }
+  .cm-head > .card-link.lg { margin-top: 8px; }
   .input.input-bare.cm-title:hover:not(:disabled) { border-color: transparent; }
   .input.input-bare.cm-title:focus { padding-left: 8px; padding-right: 8px; }
   .input.cm-due { width: auto; min-height: 32px; padding: 4px 10px; }
@@ -436,6 +451,8 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   .check-item { border-radius: 6px; cursor: grab; }
   /* Added on screen, not yet saved: shown, but not yet to be ticked or edited. */
   .check-item.pending { opacity: .6; }
+  /* Sliding out on its way to being deleted (CardModal.deleteItem). */
+  .check-item.item-leaving { overflow: hidden; pointer-events: none; }
   .check-item.pending .item-who-wrap { pointer-events: none; }
   .check-item:hover { background: color-mix(in oklab, var(--ink) 5%, transparent); }
   /* A checklist item is dragged by its grip, shown on hover (always by touch). */
@@ -546,6 +563,21 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   }
   .done-wrap.multi .done-btn { top: auto; bottom: 6px; transform: none; }
   .done-wrap:focus-within .done-btn { display: flex; }
+  /* A comment on its way: the box faint, a spinner where its ✓ was. */
+  .done-wrap.is-posting > textarea { opacity: .6; }
+  .done-wrap.is-posting .done-btn { display: none; }
+  .done-wrap.is-posting::after {
+    content: "";
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 2.5px solid color-mix(in oklab, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: card-saving-spin .7s linear infinite;
+  }
   .done-btn:hover { filter: brightness(1.1); }
   @keyframes done-in { from { opacity: 0; scale: .6; } to { opacity: 1; scale: 1; } }
   /* The box that took the edit: a green ring that fades, and a ✓ badge. */
@@ -785,7 +817,6 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     padding: 12px 20px 6px;
     background: var(--card);
   }
-  /* A card just added, while the server saves it: faint, with a spinner. */
   /* A card on its way to the server: faint, with a spinner on its right. */
   .card.card-saving { opacity: .75; padding-right: 34px; }
   .card.card-saving::after {
@@ -1456,6 +1487,18 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     max-width: min(90vw, 360px);
   }
   .toast.error { background: var(--danger); color: #fff; }
+  .toast-action {
+    margin-left: 12px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in oklab, currentColor 45%, transparent);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .toast-action:hover { background: color-mix(in oklab, currentColor 15%, transparent); }
   /* An attachment's thumbnail in the card dialog: the picture itself for
      images, the type's icon otherwise, in the same square either way. */
   .att-thumb {

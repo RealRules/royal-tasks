@@ -202,6 +202,15 @@ try {
             $b = $boards->moveCard($u, Helpers::str($in, 'boardId'), Helpers::str($in, 'cardId'), Helpers::str($in, 'toListId'), (int)($in['toIndex'] ?? 0));
             Helpers::json(['ok' => true, 'board' => $b, 'version' => $store->getVersion()]);
         }
+        case 'move_card_to_board': {
+            $u = $auth->requireActiveUser();
+            $r = $boards->moveCardToBoard($u, Helpers::str($in, 'boardId'), Helpers::str($in, 'cardId'),
+                Helpers::str($in, 'toBoardId'), Helpers::str($in, 'toListId'),
+                is_array($in['content'] ?? null) ? $in['content'] : null,
+                is_array($in['labelIds'] ?? null) ? array_values($in['labelIds']) : null);
+            Helpers::json(['ok' => true, 'board' => $r['board'], 'target' => $r['target'], 'card' => $r['card'],
+                'finish' => $r['finish'], 'version' => $store->getVersion()]);
+        }
         case 'delete_card': {
             $u = $auth->requireActiveUser();
             $b = $boards->deleteCard($u, Helpers::str($in, 'boardId'), Helpers::str($in, 'cardId'));
@@ -282,6 +291,12 @@ try {
         case 'delete_item': {
             $u = $auth->requireActiveUser();
             $b = $boards->deleteItem($u, Helpers::str($in, 'boardId'), Helpers::str($in, 'cardId'), Helpers::str($in, 'checklistId'), Helpers::str($in, 'itemId'));
+            Helpers::json(['ok' => true, 'board' => $b, 'version' => $store->getVersion()]);
+        }
+        case 'delete_items': {
+            $u = $auth->requireActiveUser();
+            $ids = is_array($in['itemIds'] ?? null) ? array_values($in['itemIds']) : [];
+            $b = $boards->deleteItems($u, Helpers::str($in, 'boardId'), Helpers::str($in, 'cardId'), $ids);
             Helpers::json(['ok' => true, 'board' => $b, 'version' => $store->getVersion()]);
         }
 

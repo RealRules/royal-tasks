@@ -14,6 +14,7 @@ if (!ADMIN_PASS) { console.error('Set RK_ADMIN_PASS to the admin password.'); pr
 
 const BOARD_PW = 'share-test-board-pw';
 let pass = 0, fail = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (cond, name, extra = '') => {
   if (cond) { pass++; console.log('  PASS', name); }
   else { fail++; console.log('  FAIL', name, extra); }
@@ -310,6 +311,92 @@ const ok = (cond, name, extra = '') => {
   }, plainId);
   ok(plainCard && /shared text/.test(plainCard.desc) && plainCard.files.includes('plain.txt'),
     'a share kept on this device can go to an ordinary (not end-to-end) board', JSON.stringify(plainCard));
+
+  // ---- moving a card between end-to-end and ordinary boards
+  // A card on encrypted board A with a checklist, a comment, a picture as
+  // its title image and a text file.
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const src = await p.evaluate(async (bid, png) => {
+    const app = window.app, api = app.api, store = app.store;
+    let d = await api.call('create_card', { boardId: bid, listId: store.boards.find((b) => b.id === bid).lists[0].id, title: 'Secret move' });
+    store.updateBoardInPlace(d.board, true);
+    const cid = d.card.id;
+    d = await api.call('add_checklist', { boardId: bid, cardId: cid, title: 'Steps' });
+    const kid = d.board.cards.find((c) => c.id === cid).checklists[0].id;
+    d = await api.call('add_item', { boardId: bid, cardId: cid, checklistId: kid, text: 'hidden step' });
+    d = await api.call('add_comment', { boardId: bid, cardId: cid, text: 'hidden remark' });
+    store.updateBoardInPlace(d.board, true);
+    const pic = new File([Uint8Array.from(atob(png), (ch) => ch.charCodeAt(0))], 'pic.png', { type: 'image/png' });
+    await app.uploadAttachments(bid, cid, [pic, new File(['moved secret file'], 'notes.txt', { type: 'text/plain' })]);
+    const card = store.boards.find((b) => b.id === bid).cards.find((c) => c.id === cid);
+    d = await api.call('set_cover', { boardId: bid, cardId: cid, attachmentId: card.attachments.find((a) => a.name === 'pic.png').id });
+    store.updateBoardInPlace(d.board);
+    return cid;
+  }, ids[0], PNG);
+
+  const moveVia = async (fromId, toId) => {
+    await p.evaluate((bid) => window.app.store.selectBoard(bid), fromId);
+    await sleep(400);
+    const cid = await p.evaluate((bid) => window.app.store.boards.find((b) => b.id === bid).cards.find((c) => c.title === 'Secret move').id, fromId);
+    await p.click(`#lists .card[data-card-id="${cid}"] .card-title`);
+    await p.waitForSelector('#card-modal #cm-comment');
+    await p.click('#cm-menu-btn');
+    await p.click('#cm-move-board');
+    await p.waitForSelector('#confirm-modal:not(.hidden) #mv-board');
+    await p.select('#mv-board', toId);
+    const dialog = await p.evaluate(() => ({ warn: !document.getElementById('mv-warn').hidden, ok: document.getElementById('mv-ok').textContent }));
+    await p.click('#mv-ok');
+    const gone = await p.waitForFunction((bid, cid) => !window.app.store.boards.find((b) => b.id === bid).cards.some((c) => c.id === cid),
+      { timeout: 20000 }, fromId, cid).then(() => true, () => false);
+    await sleep(300);
+    const res = await p.evaluate(async (toId) => {
+      const app = window.app;
+      const local = app.store.boards.find((b) => b.id === toId).cards.find((c) => c.title === 'Secret move');
+      const raw = (await fetch('api/index.php?action=list_boards').then((r) => r.json())).boards.find((b) => b.id === toId);
+      const srv = local ? raw.cards.find((c) => c.id === local.id) : null;
+      const txt = local?.attachments.find((a) => a.name === 'notes.txt');
+      const bytes = txt ? new TextDecoder().decode(await app.modal.attachmentBytes(toId, txt)) : '';
+      const serverBytes = txt ? new TextDecoder().decode(await fetch(txt.url).then((r) => r.arrayBuffer())) : '';
+      return {
+        here: !!local, item: local?.checklists[0]?.items[0]?.text, comment: local?.comments[0]?.text,
+        files: (local?.attachments || []).map((a) => a.name).sort().join(),
+        cover: !!local?.cover && local.attachments.some((a) => a.id === local.cover && a.name === 'pic.png'),
+        bytes, srvTitle: srv?.title, srvComment: srv?.comments[0]?.text, srvItem: srv?.checklists[0]?.items[0]?.text,
+        srvEncrypted: (srv?.attachments || []).map((a) => !!a.encrypted), serverBytes,
+      };
+    }, toId);
+    return { dialog, gone, ...res };
+  };
+
+  const toEnc = await moveVia(ids[0], ids[1]);
+  ok(toEnc.gone && toEnc.here && toEnc.item === 'hidden step' && toEnc.comment === 'hidden remark' && toEnc.files === 'notes.txt,pic.png'
+    && toEnc.cover && toEnc.bytes === 'moved secret file', 'a card moves between two end-to-end boards, text, files and title image readable there', JSON.stringify(toEnc));
+  ok(!/Secret move|hidden/.test(`${toEnc.srvTitle}${toEnc.srvComment}${toEnc.srvItem}`) && toEnc.srvEncrypted.every(Boolean)
+    && !/moved secret/.test(toEnc.serverBytes), 'and the server holds only ciphertext for it');
+  ok(!toEnc.dialog.warn, 'no warning between two end-to-end boards');
+
+  const toPlain = await moveVia(ids[1], plainId);
+  ok(toPlain.dialog.warn && /decrypt/i.test(toPlain.dialog.ok), 'moving onto an ordinary board warns first', JSON.stringify(toPlain.dialog));
+  ok(toPlain.gone && toPlain.srvTitle === 'Secret move' && toPlain.srvComment === 'hidden remark' && toPlain.bytes === 'moved secret file'
+    && toPlain.srvEncrypted.every((x) => !x) && toPlain.cover, 'and the card arrives readable, files and title image too', JSON.stringify(toPlain));
+
+  const back = await moveVia(plainId, ids[0]);
+  ok(back.gone && back.here && back.comment === 'hidden remark' && back.bytes === 'moved secret file' && back.srvTitle !== 'Secret move'
+    && back.srvEncrypted.every(Boolean), 'an ordinary card moved onto an end-to-end board is encrypted on the way', JSON.stringify(back));
+  // The server never carries an end-to-end card's own text across: without
+  // the browser's text, or with part of it, the move is refused.
+  const refusals = await p.evaluate(async (fromId, toId) => {
+    const app = window.app;
+    const card = app.store.boards.find((b) => b.id === fromId).cards.find((c) => c.title === 'Secret move');
+    const toListId = app.store.boards.find((b) => b.id === toId).lists[0].id;
+    const base = { boardId: fromId, cardId: card.id, toBoardId: toId, toListId };
+    const msg = (pr) => pr.then(() => 'moved', (e) => e.message);
+    return {
+      none: await msg(app.api.call('move_card_to_board', base)),
+      partial: await msg(app.api.call('move_card_to_board', { ...base, content: { title: 'x', description: '', checklists: {}, items: {}, comments: {} } })),
+    };
+  }, ids[0], plainId);
+  ok(/browser/i.test(refusals.none) && /incomplete/i.test(refusals.partial), 'the server refuses an end-to-end move without all of its text from the browser', JSON.stringify(refusals));
 
   } finally {
     for (const bid of ids) await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), bid).catch(() => {});

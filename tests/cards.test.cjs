@@ -216,7 +216,8 @@ const WATCH_LOGIN = () => {
   ok(!boxes.title && !boxes.item, `no box around the checklist title or its items (${JSON.stringify(boxes)})`);
   await p.click('#cm-menu-btn');
   const items = await p.$$eval('#cm-menu .menu-item', (els) => els.filter((e) => !e.hidden).map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
-  ok(items.length === 4 && /Archive/.test(items[0]) && /Delete card/.test(items[1]) && /Set title image/.test(items[2]) && /Show history/.test(items[3]),
+  ok(items.length === 5 && /Archive/.test(items[0]) && /Move to another board/.test(items[1]) && /Delete card/.test(items[2])
+    && /Set title image/.test(items[3]) && /Show history/.test(items[4]),
     `⋯ menu: ${items.join(' | ')}`);
   await p.click('#cm-history-toggle');
   ok(!(await p.$eval('#cm-history', (el) => el.hidden)), 'Show history reveals the activity');
@@ -520,13 +521,15 @@ const WATCH_LOGIN = () => {
     appTouch: getComputedStyle(document.getElementById('app')).pointerEvents,
     htmlTouch: getComputedStyle(document.documentElement).touchAction,
     meta: document.querySelector('meta[name=viewport]').content,
-    post: document.getElementById('cm-send-comment').getBoundingClientRect().height,
+    post: !!document.getElementById('cm-send-comment'),
+    titleTag: document.getElementById('cm-title').tagName,
     input: document.getElementById('cm-comment').getBoundingClientRect().height,
   }));
   ok(shell.appTouch === 'none', 'with a dialog open, the board under it takes no pointer or touch', shell.appTouch);
   ok(shell.htmlTouch === 'manipulation', 'a double tap never zooms', shell.htmlTouch);
   ok(/interactive-widget=resizes-content/.test(shell.meta), 'the keyboard resizes the layout (Android)', shell.meta);
-  ok(shell.post <= 32, `"Post" is a small button (${shell.post}px)`);
+  ok(!shell.post, 'there is no Post button (Enter or the ✓ in the box posts)');
+  ok(shell.titleTag === 'TEXTAREA', 'the title is a box that can wrap onto several lines');
 
   // Someone else comments: it shows in the open card on the next poll.
   await q2.evaluate((bid, cid) => window.app.api.call('add_comment', { boardId: bid, cardId: cid, text: 'Written elsewhere' }), setup.boardId, openId);
@@ -572,7 +575,137 @@ const WATCH_LOGIN = () => {
   ok(both.every((r) => r === 'ok'), 'cards added at once on two clients are all saved', both.join(' | '));
   const titles = await p.evaluate(async (bid) => (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid).cards.map((c) => c.title), setup.boardId);
   ok(['From the first', 'From the second', 'First again', 'Second again'].every((t) => titles.includes(t)), 'and all four are on the board');
+
+  // Someone else's change just before one of ours still arrives on the poll
+  // (the reply to our write must not move the "seen up to" mark past it).
+  const otherId = setup.ids['In 2 days'];
+  await p.evaluate(() => window.app.store.pollNow());
+  await sleep(300);
+  await q2.evaluate((bid, cid) => window.app.api.call('update_card', { boardId: bid, cardId: cid, title: 'Renamed elsewhere' }), setup.boardId, otherId);
+  await p.evaluate((bid, lid) => window.app.api.call('create_card', { boardId: bid, listId: lid, title: 'Mine after theirs' })
+    .then((d) => { window.app.store.updateBoardInPlace(d.board, true); window.app.store.noteWrite(d.version); }), setup.boardId, listId);
+  await p.evaluate(() => window.app.store.pollNow());
+  await sleep(300);
+  ok(await p.evaluate((bid, cid) => window.app.store.boards.find((b) => b.id === bid).cards.find((c) => c.id === cid)?.title === 'Renamed elsewhere',
+    setup.boardId, otherId), "a change made elsewhere just before one of ours still shows after the next poll");
+
+  // Deleting items: each row slides out, a quick run goes in one request,
+  // and all are gone on the server.
+  const delItems = await p.evaluate(async (bid, cid) => {
+    let d = await window.app.api.call('add_checklist', { boardId: bid, cardId: cid, title: 'Many' });
+    const kid = d.board.cards.find((c) => c.id === cid).checklists.at(-1).id;
+    for (let i = 1; i <= 7; i++) d = await window.app.api.call('add_item', { boardId: bid, cardId: cid, checklistId: kid, text: `del ${i}` });
+    window.app.store.updateBoardInPlace(d.board);
+    return { kid, ids: d.board.cards.find((c) => c.id === cid).checklists.find((k) => k.id === kid).items.map((t) => t.id) };
+  }, setup.boardId, otherId);
+  await p.click(`#lists .card[data-card-id="${otherId}"] .card-title`);
+  await p.waitForSelector('#card-modal #cm-comment');
+  const reqs = [];
+  const onReq = (r) => { const m = /action=(delete_items?)\b/.exec(r.url()); if (m) reqs.push(m[1]); };
+  p.on('request', onReq);
+  const slid = await p.evaluate((ids) => {
+    const del = (id) => document.querySelector(`#cm-checklists [data-del-item="${id}"]`)?.click();
+    del(ids[0]);
+    const leaving = !!document.querySelector(`#cm-checklists .check-item.item-leaving[data-item-row="${ids[0]}"]`);
+    ids.slice(1, 6).forEach(del);
+    return leaving;
+  }, delItems.ids);
+  ok(slid, 'a deleted item slides out (non-modal) before it goes');
+  await p.waitForFunction((ids) => ids.slice(0, 6).every((id) => !document.querySelector(`#cm-checklists [data-item-row="${id}"]`)), { timeout: 5000 }, delItems.ids).catch(() => {});
+  await p.waitForFunction(() => !window.app.modal.itemOps.length, { timeout: 10000 }).catch(() => {});
+  p.off('request', onReq);
+  const left = await p.evaluate(async (bid, cid, kid) => (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid)
+    .cards.find((c) => c.id === cid).checklists.find((k) => k.id === kid).items.map((t) => t.text), setup.boardId, otherId, delItems.kid);
+  ok(left.length === 1 && left[0] === 'del 7', 'six quick deletes: all six gone on the server', left.join());
+  ok(reqs.length < 6 && reqs.includes('delete_items'), `a run of deletes goes in fewer requests (${reqs.join(', ')})`);
+  // What is still waiting when the page goes is sent as a keepalive request.
+  await p.evaluate((bid, cid, id) => window.app.api.beacon('delete_items', { boardId: bid, cardId: cid, itemIds: [id] }), setup.boardId, otherId, delItems.ids[6]);
+  await sleep(800);
+  ok(await p.evaluate(async (bid, cid, kid) => (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid)
+    .cards.find((c) => c.id === cid).checklists.find((k) => k.id === kid).items.length === 0, setup.boardId, otherId, delItems.kid),
+  'a delete sent as the page goes (keepalive) reaches the server');
+
+  // A long title wraps in the dialog.
+  const heights = await p.evaluate(() => {
+    const t = document.getElementById('cm-title');
+    const one = t.getBoundingClientRect().height;
+    t.value = 'A very long title that will certainly not fit on one line of the card dialog, however wide the window is';
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    const many = t.getBoundingClientRect().height;
+    t.value = 'Line one\nline two';
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+    const joined = t.value;
+    return { one, many, joined };
+  });
+  ok(heights.many > heights.one * 1.6, `a long title shows on several lines (${Math.round(heights.one)} → ${Math.round(heights.many)}px)`);
+  ok(heights.joined === 'Line one line two', 'a line break in the title becomes a space', heights.joined);
+  await p.evaluate(() => { const t = document.getElementById('cm-title'); t.value = window.app.modal.card.title; t.dispatchEvent(new Event('input', { bubbles: true })); });
+
+  // Move the open card to another board, from its ⋯ menu.
+  const other = await p.evaluate(async () => {
+    let d = await window.app.api.call('create_board', { title: 'Move target' });
+    window.app.store.updateBoardInPlace(d.board, true);
+    const bid = d.board.id;
+    d = await window.app.api.call('create_list', { boardId: bid, title: 'Inbox' });
+    window.app.store.updateBoardInPlace(d.board, true);
+    return { bid, lid: d.board.lists.at(-1).id };
+  });
+  await p.evaluate((cid) => window.app.api.call('add_comment', { boardId: window.app.modal.board.id, cardId: cid, text: 'Comes along' }), otherId);
+  await p.click('#cm-menu-btn');
+  await p.click('#cm-move-board');
+  await p.waitForSelector('#confirm-modal:not(.hidden) #mv-board');
+  await p.select('#mv-board', other.bid);
+  await p.select('#mv-list', other.lid);
+  await p.evaluate((cid) => {
+    window.__moveSeen = { toast: false, faint: false };
+    const look = () => {
+      if ([...document.querySelectorAll('#toasts .toast-progress')].some((t) => /Moving the card/.test(t.textContent))) window.__moveSeen.toast = true;
+      if (document.querySelector(`#lists .card.card-saving[data-card-id="${cid}"]`)) window.__moveSeen.faint = true;
+    };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+  }, otherId);
+  await p.click('#mv-ok');
+  await p.waitForFunction(() => !window.app.modal.cardId, { timeout: 8000 }).catch(() => {});
+  const movedState = await p.evaluate(async (from, to, cid) => {
+    const all = (await window.app.api.call('list_boards')).boards;
+    const src = all.find((b) => b.id === from), dst = all.find((b) => b.id === to);
+    const c = dst.cards.find((x) => x.title === 'Renamed elsewhere');
+    return { gone: !src.cards.some((x) => x.id === cid), there: !!c, list: c?.listId, comments: (c?.comments || []).map((m) => m.text),
+      checklists: (c?.checklists || []).length };
+  }, setup.boardId, other.bid, otherId);
+  ok(movedState.gone && movedState.there && movedState.list === other.lid, 'the card moves to the chosen board and list', JSON.stringify(movedState));
+  ok(movedState.comments.includes('Comes along') && movedState.checklists >= 1, 'with its comments and checklists');
+  const seen = await p.evaluate(() => window.__moveSeen);
+  ok(seen.toast && seen.faint, 'while it moves, a progress toast shows and the card is faint with a spinner', JSON.stringify(seen));
+  await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), other.bid).catch(() => {});
+
+  // Signed out on the server while the page is open: the page says so and
+  // starts over at the sign-in form, rather than going quietly stale.
+  await q2.evaluate(() => fetch('api/index.php?action=logout', { method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.app.api.csrfToken }, body: '{}' }));
+  await q2.evaluate(() => window.app.store.pollNow());
+  const relogin = await q2.waitForFunction(() => !document.getElementById('login-screen')?.classList.contains('hidden')
+    && /signed out/i.test(document.getElementById('login-error')?.textContent || ''), { timeout: 10000 }).then(() => true, () => false);
+  ok(relogin, 'signed out on the server: the sign-in form says so');
   await q2.close();
+
+  // The server not answering at start-up is not being signed out.
+  const q3 = await newPage(ctxB);
+  await q3.setRequestInterception(true);
+  let refused = 0;
+  q3.on('request', (r) => {
+    if (/action=me\b/.test(r.url()) && refused < 2) { refused++; r.abort(); } else r.continue();
+  });
+  await q3.goto(BASE, { waitUntil: 'domcontentloaded' });
+  const trouble = await q3.waitForFunction(() => !document.getElementById('loading-trouble')?.hidden, { timeout: 8000 }).then(() => true, () => false);
+  ok(trouble && await q3.evaluate(() => document.getElementById('login-screen').classList.contains('hidden')),
+    'no answer at start-up: the loading screen says so, not the sign-in form');
+  await q3.click('#loading-retry').catch(() => {});
+  await q3.click('#loading-retry').catch(() => {});
+  ok(await q3.waitForFunction(() => !document.getElementById('login-screen').classList.contains('hidden')
+    || !document.getElementById('app').classList.contains('hidden'), { timeout: 15000 }).then(() => true, () => false),
+  'once the server answers, start-up goes on');
+  await q3.close();
   await ctxB.close();
 
   } finally {

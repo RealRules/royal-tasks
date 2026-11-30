@@ -694,6 +694,194 @@ final class BoardService
         return $this->persist($b, $user);
     }
 
+    /**
+     * Move a card to a list on another board, at the top of that list.
+     *
+     * The card is written to the other board as a new card (new ids for it,
+     * its checklists, items, comments, activity and attachments, whose files
+     * are copied and sealed again under their new names), and only then
+     * taken off this one, files and all. Ids stay owned by their parents
+     * (see syncCards' idsOwnedBy), and if the second step fails the card is
+     * on both boards rather than on none.
+     *
+     * Labels go across by name and colour where the other board has the
+     * same label (else by name), people only if they are on the other board,
+     * and the title image with its attachment.
+     *
+     * With an end-to-end board on either side the server cannot read or
+     * re-encrypt the text, so the browser does that part ($content, see
+     * RKE2E.sealMove): every text of the card (title, description, each
+     * checklist title, item and comment, by its id here) as it is to be
+     * stored on the other board, and the other board's label ids. Every text
+     * must be there (none of this card's own text is ever carried across, which
+     * would put ciphertext under the wrong key, or readable text on an
+     * end-to-end board). The attachments are not copied (each is sealed under
+     * its own board's key): the browser uploads them again to the new card,
+     * then deletes this one (`finish` in the answer).
+     *
+     * @param array<string,mixed>|null $content
+     * @param list<string>|null $labelIds
+     * @return array{board:array<string,mixed>,target:array<string,mixed>,card:array<string,mixed>,finish:bool}
+     */
+    public function moveCardToBoard(array $user, string $boardId, string $cardId, string $toBoardId, string $toListId,
+        ?array $content = null, ?array $labelIds = null): array
+    {
+        if ($boardId === $toBoardId) {
+            Helpers::fail('The card is already on that board.');
+        }
+        $b = $this->getBoardOrFail($boardId);
+        $t = $this->getBoardOrFail($toBoardId);
+        if (!Helpers::canEdit($user, $b) || !Helpers::canEdit($user, $t)) {
+            Helpers::fail('You can move cards only between boards you can edit.', 403);
+        }
+        $byBrowser = $this->encrypted($boardId) || $this->encrypted($toBoardId);
+        if ($byBrowser && $content === null) {
+            Helpers::fail('Moving a card to or from an end-to-end encrypted board is done in the browser, with both boards unlocked.');
+        }
+        if (count($t['cards']) >= self::MAX_CARDS_PER_BOARD) {
+            Helpers::fail('That board already has the maximum number of cards.');
+        }
+        $this->requireList($t, $toListId);
+        $card = $b['cards'][$this->cardIndex($b, $cardId)];
+        $text = function (?array $map, string $id, int $limit, bool $rich = false) use ($toBoardId): string {
+            $v = $map[$id] ?? null;
+            if (!is_string($v)) {
+                Helpers::fail('The moved card\'s text is incomplete.');
+            }
+            return $this->content($v, $limit, $toBoardId, $rich);
+        };
+
+        // Labels: the same name and colour, else the same name; else left off.
+        // From the browser when a board is end-to-end (the names are sealed).
+        $from = array_column($b['labels'] ?? [], null, 'id');
+        $labels = [];
+        if ($byBrowser) {
+            $known = array_flip(array_column($t['labels'] ?? [], 'id'));
+            foreach ($labelIds ?? [] as $lid) {
+                if (is_string($lid) && isset($known[$lid]) && !in_array($lid, $labels, true)) {
+                    $labels[] = $lid;
+                }
+            }
+        }
+        foreach ($byBrowser ? [] : ($card['labels'] ?? []) as $lid) {
+            $l = $from[$lid] ?? null;
+            if (!$l) {
+                continue;
+            }
+            $match = null;
+            foreach ($t['labels'] ?? [] as $x) {
+                if (($x['name'] ?? '') === ($l['name'] ?? '') && strcasecmp((string)($x['color'] ?? ''), (string)($l['color'] ?? '')) === 0) {
+                    $match = $x['id'];
+                    break;
+                }
+            }
+            if ($match === null && ($l['name'] ?? '') !== '') {
+                foreach ($t['labels'] ?? [] as $x) {
+                    if (($x['name'] ?? '') === $l['name']) {
+                        $match = $x['id'];
+                        break;
+                    }
+                }
+            }
+            if ($match !== null && !in_array($match, $labels, true)) {
+                $labels[] = $match;
+            }
+        }
+        $people = array_flip(self::peopleIds($t));
+
+        $copy = $card;
+        $copy['id'] = Helpers::newId('c_');
+        $copy['boardId'] = $toBoardId;
+        $copy['listId'] = $toListId;
+        $copy['labels'] = $labels;
+        $copy['assignees'] = array_values(array_filter($card['assignees'] ?? [], fn($id) => isset($people[$id])));
+        $copy['updatedAt'] = Helpers::now();
+        if ($byBrowser) {
+            $title = $text(['t' => $content['title'] ?? null], 't', 200);
+            if (trim($title) === '') {
+                Helpers::fail('Card title is required.');
+            }
+            $copy['title'] = $title;
+            $copy['description'] = $text(['d' => $content['description'] ?? null], 'd', 20000, true);
+        }
+        $copy['checklists'] = [];
+        foreach ($card['checklists'] ?? [] as $k) {
+            $items = [];
+            foreach ($k['items'] ?? [] as $it) {
+                if ($byBrowser) {
+                    $it['text'] = $text($content['items'] ?? null, (string)$it['id'], 300);
+                    // A page's title and icon were read for a readable board;
+                    // they do not go onto an end-to-end one, nor come off one.
+                    unset($it['link']);
+                }
+                $it['id'] = Helpers::newId('t_');
+                if (isset($it['assignee']) && !isset($people[$it['assignee']])) {
+                    $it['assignee'] = null;
+                }
+                $items[] = $it;
+            }
+            if ($byBrowser) {
+                $k['title'] = $text($content['checklists'] ?? null, (string)$k['id'], 120);
+            }
+            $k['id'] = Helpers::newId('k_');
+            $k['items'] = $items;
+            $copy['checklists'][] = $k;
+        }
+        $copy['comments'] = array_map(function ($m) use ($byBrowser, $text, $content) {
+            if ($byBrowser) {
+                $m['text'] = $text($content['comments'] ?? null, (string)$m['id'], 2000);
+            }
+            return ['id' => Helpers::newId('m_')] + $m;
+        }, $card['comments'] ?? []);
+        $copy['activity'] = array_map(fn($a) => ['id' => Helpers::newId('a_')] + $a, $card['activity'] ?? []);
+        $copy['attachments'] = [];
+        $cover = null;
+        $copied = [];
+        foreach ($byBrowser ? [] : ($card['attachments'] ?? []) as $a) {
+            $stored = Uploads::copyStored((string)($a['stored'] ?? ''), $toBoardId);
+            if (!$stored) {
+                continue; // a file that is gone stays gone
+            }
+            $copied[] = $stored;
+            $newId = Helpers::newId('f_');
+            if (($card['cover'] ?? null) === ($a['id'] ?? null)) {
+                $cover = $newId;
+            }
+            $copy['attachments'][] = ['id' => $newId, 'stored' => $stored,
+                'url' => 'api/file.php?b=' . urlencode($toBoardId) . '&f=' . urlencode($stored)] + $a;
+        }
+        $copy['cover'] = $cover;
+        $this->logCard($copy, $user, 'moved this card here from another board');
+
+        // At the top of the list it goes to.
+        foreach ($t['cards'] as &$c) {
+            if (($c['listId'] ?? null) === $toListId) {
+                $c['order'] = (int)($c['order'] ?? 0) + 1;
+            }
+        }
+        unset($c);
+        $copy['order'] = 0;
+        $t['cards'][] = $copy;
+        try {
+            $target = $this->persist($t, $user);
+        } catch (Throwable $e) {
+            $this->purgeFiles($copied);
+            throw $e;
+        }
+        // Moved by the browser: it brings the files across and then deletes
+        // the original itself, so the card is never without them.
+        $source = $byBrowser ? $this->getBoardOrFail($boardId) : $this->deleteCard($user, $boardId, $cardId);
+        $source['myRole'] = Helpers::boardRole($user, $source) ?? 'view';
+        $moved = $copy;
+        foreach ($target['cards'] as $c) {
+            if ($c['id'] === $copy['id']) {
+                $moved = $c;
+                break;
+            }
+        }
+        return ['board' => $source, 'target' => $target, 'card' => $moved, 'finish' => $byBrowser];
+    }
+
     public function deleteCard(array $user, string $boardId, string $cardId): array
     {
         $b = $this->getBoardOrFail($boardId);
@@ -1018,6 +1206,34 @@ final class BoardService
                 $k['items'] = array_values(array_filter($k['items'] ?? [], fn($t) => ($t['id'] ?? null) !== $itemId));
             }
         }
+        return $this->persist($b, $user);
+    }
+
+    /**
+     * Delete several checklist items of one card in one write: a quick run
+     * of deletes, and what is still waiting when the app is closed (sent as
+     * the page goes, see CardModal.flushItemDeletes). An id the card no
+     * longer has is skipped, so sending one twice does no harm.
+     *
+     * @param list<string> $itemIds
+     */
+    public function deleteItems(array $user, string $boardId, string $cardId, array $itemIds): array
+    {
+        $b = $this->getBoardOrFail($boardId);
+        if (!Helpers::canEdit($user, $b)) {
+            Helpers::fail('Read-only board.', 403);
+        }
+        $gone = [];
+        foreach (array_slice($itemIds, 0, 1000) as $id) {
+            if (is_string($id) && $id !== '') {
+                $gone[$id] = true;
+            }
+        }
+        $i = $this->cardIndex($b, $cardId);
+        foreach ($b['cards'][$i]['checklists'] as &$k) {
+            $k['items'] = array_values(array_filter($k['items'] ?? [], fn($t) => !isset($gone[$t['id'] ?? ''])));
+        }
+        unset($k);
         return $this->persist($b, $user);
     }
 

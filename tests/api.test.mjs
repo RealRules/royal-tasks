@@ -319,6 +319,17 @@ let emergencyCleanup = null;
   const staleLabels = await C.post('save_labels', { boardId: bid, labels: [{ name: 'x', color: '#336699' }], boardVersion: 1 });
   ok(!staleLabels.ok && staleLabels._status === 409, `replacing the labels from a stale view is refused (${staleLabels._status})`);
 
+  console.log('Moving cards between boards, deleting items in one go');
+  const bobsBoard = await B.post('create_board', { title: 'Bob own' });
+  const bobsList = (await B.post('create_list', { boardId: bobsBoard.board.id, title: 'L' })).board.lists.at(-1).id;
+  let mv = await B.post('move_card_to_board', { boardId: bid, cardId: cA, toBoardId: bobsBoard.board.id, toListId: bobsList });
+  ok(!mv.ok && mv._status === 403, `a viewer cannot move a card off a board (${mv._status})`);
+  mv = await C.post('move_card_to_board', { boardId: bid, cardId: cA, toBoardId: bobsBoard.board.id, toListId: bobsList });
+  ok(!mv.ok && mv._status === 403, `nor can anyone move a card onto a board they cannot edit (${mv._status})`);
+  const di = await B.post('delete_items', { boardId: bid, cardId: cA, itemIds: ['anything'] });
+  ok(!di.ok && di._status === 403, `a viewer cannot delete items (${di._status})`);
+  await B.post('delete_board', { boardId: bobsBoard.board.id });
+
   r = await A.post('unshare_board', { boardId: bid, userId: ids[bob] });
   ok(r.ok && !(await B.get('list_boards')).boards?.some((b) => b.id === bid), 'unshare removes access');
 

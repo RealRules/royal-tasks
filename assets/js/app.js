@@ -35,9 +35,12 @@ class KanbanApp {
     // A link from an email (#invite=…, #reset=…): its token is taken out of
     // the address bar at once, so it is not left in the history.
     const link = KanbanApp.takeEmailLink();
+    KanbanApp.logBanner();
     try {
-      KanbanApp.logBanner();
-      const d = await this.api.call("me");
+      // Not reaching the server is not being signed out: the sign-in form
+      // came up whenever the first request failed (a phone opening the app
+      // with no signal), although this device was still signed in.
+      const d = await this.startRequest(() => this.api.call("me"));
       this.canForgot = !!d.canForgot;
       if (link) { await this.openEmailLink(link); this.afterInit(); return; }
       this.setUser(d.user, d.version);
@@ -46,13 +49,52 @@ class KanbanApp {
           this.showLogin();
           this.openPasswordChange(true);
         } else {
-          await this.store.refresh();
+          await this.startRequest(() => this.store.refresh());
           this.store.startPolling();
           this.showApp();
         }
       } else this.showLogin();
     } catch { this.showLogin(); }
     this.afterInit();
+  }
+
+  /**
+   * A request made while the app starts. When the server cannot be reached
+   * (or answers with an error of its own), the loading screen says so and
+   * tries again every few seconds, or at once with "Try again", until it
+   * gets an answer. Only a real answer decides between the boards and the
+   * sign-in form.
+   */
+  async startRequest(run) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const d = await run();
+        this.startTrouble(false);
+        return d;
+      } catch (e) {
+        if (!(e?.network || (e?.status ?? 0) >= 500)) throw e;
+        this.startTrouble(true, e.message);
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, Math.min(15000, 3000 + attempt * 2000));
+          this.startRetryNow = () => { clearTimeout(t); resolve(); };
+          window.addEventListener("online", this.startRetryNow, { once: true });
+        });
+      }
+    }
+  }
+
+  startTrouble(on, message = "") {
+    const box = document.getElementById("loading-trouble");
+    if (!box) return;
+    box.hidden = !on;
+    if (!on) return;
+    document.getElementById("loading-trouble-text").textContent =
+      `Cannot reach the server right now (${message || "no answer"}). Trying again every few seconds.`;
+    const retry = document.getElementById("loading-retry");
+    if (retry && !retry.dataset.bound) {
+      retry.dataset.bound = "1";
+      retry.addEventListener("click", () => this.startRetryNow?.());
+    }
   }
 
   /** The rest of start-up, whichever screen came first. */
@@ -256,6 +298,18 @@ class KanbanApp {
     this.api.onSessionChanged = () => {
       this.toast("Your session changed in another tab. Reloading…", true);
       setTimeout(() => location.reload(), 800);
+    };
+    // Signed out on the server while the page was open (and this device's
+    // remembered sign-in no longer valid): the page starts over at the
+    // sign-in form, which says what happened, instead of showing a board
+    // that has silently stopped changing.
+    this.api.onSignedOut = () => {
+      if (!this.user || this.signingOut) return;
+      this.signingOut = true;
+      this.store.stopPolling();
+      try { sessionStorage.setItem("rk.signedOut", "1"); } catch { /* the form just will not say why */ }
+      this.toast("You have been signed out. Sign in again to go on.", true);
+      setTimeout(() => location.reload(), 1200);
     };
   }
 
@@ -516,6 +570,7 @@ class KanbanApp {
     });
     this.bindForgot();
     document.getElementById("btn-logout")?.addEventListener("click", async () => {
+      this.signingOut = true; // a poll answered 401 now is no news
       await this.e2e?.forgetDevice().catch(() => {});
       await this.api.call("logout").catch(() => {});
       this.store.stopPolling();
@@ -899,6 +954,10 @@ class KanbanApp {
     document.getElementById("app").classList.add("hidden");
     const forgot = document.getElementById("login-forgot");
     if (forgot) forgot.hidden = !this.canForgot;
+    let signedOut = false;
+    try { signedOut = sessionStorage.getItem("rk.signedOut") === "1"; sessionStorage.removeItem("rk.signedOut"); } catch { /* nothing to say */ }
+    const msg = document.getElementById("login-error");
+    if (signedOut && msg) msg.textContent = "You were signed out (your session ended on the server). Sign in again to go on.";
   }
 
   /** Signed in (password, or a link from an email): load the boards and show them. */
@@ -1140,13 +1199,22 @@ class KanbanApp {
     root.querySelector("#pw-current")?.focus();
   }
 
-  toast(msg, isErr = false) {
+  /** A short message; with `action`, a button that runs `onAction` (and it stays a little longer). */
+  toast(msg, isErr = false, { action = null, onAction = null } = {}) {
     const box = document.getElementById("toasts");
     const el = document.createElement("div");
     el.className = "toast" + (isErr ? " error" : "");
     el.textContent = msg;
+    if (action && onAction) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "toast-action";
+      b.textContent = action;
+      b.addEventListener("click", () => { el.remove(); onAction(); });
+      el.append(b);
+    }
     box.appendChild(el);
-    setTimeout(() => el.remove(), 3200);
+    setTimeout(() => el.remove(), action ? 7000 : 3200);
   }
 
   /**
@@ -1210,7 +1278,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("create_board", { title, colorScheme: "palmbeach" });
       this.store.updateBoardInPlace(d.board);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.store.selectBoard(d.board.id);
       this.toast("Board created.");
     } catch (e) { this.toast(e.message, true); }
@@ -1221,7 +1289,7 @@ class KanbanApp {
     if (!title || title === board.title) return;
     try {
       const d = await this.api.call("update_board", { boardId: board.id, title });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
     } catch (e) { this.toast(e.message, true); }
   }
 
@@ -1230,7 +1298,7 @@ class KanbanApp {
     if (!scheme || scheme === board.colorScheme) return;
     try {
       const d = await this.api.call("update_board", { boardId: board.id, colorScheme: scheme });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
     } catch (e) { this.toast(e.message, true); }
   }
 
@@ -1318,7 +1386,7 @@ class KanbanApp {
       { okLabel: "Yes, delete it permanently", danger: true, focusCancel: true }))) return;
     try {
       const d = await this.api.call("delete_board", { boardId: board.id });
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.store.removeBoard(board.id);
       this.toast("Board deleted.");
     } catch (e) { this.toast(e.message, true); }
@@ -1422,7 +1490,7 @@ class KanbanApp {
       }
       const d = await this.api.upload("upload_board_background", { boardId: board.id }, fd);
       this.store.updateBoardInPlace(d.board);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.toast("Background image set.");
     } catch (e) { this.toast(e.message, true); }
   }
@@ -1432,7 +1500,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("clear_board_background", { boardId: board.id });
       this.store.updateBoardInPlace(d.board);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.toast("Background image removed.");
     } catch (e) { this.toast(e.message, true); }
   }
@@ -1441,7 +1509,7 @@ class KanbanApp {
     if (!(await this.confirmDialog(`${archived ? "Archive" : "Restore"} card "${card.title}"?`, { okLabel: archived ? "Archive" : "Restore" }))) return;
     try {
       const d = await this.api.call("archive_card", { boardId: board.id, cardId: card.id, archived });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
       this.toast(archived ? "Card archived." : "Card restored.");
       if (archived && this.modal.cardId === card.id) this.modal.close();
       if (this.archiveBoardId) this.renderArchive();
@@ -1663,7 +1731,7 @@ class KanbanApp {
     if (!(await this.confirmDialog(`Are you sure? ${cards} will be gone for good. This cannot be undone.`, { okLabel: `Yes, delete ${cards}`, danger: true, focusCancel: true }))) return;
     try {
       const d = await this.api.call("empty_archive", { boardId: board.id });
-      this.store.updateBoardInPlace(d.board, true); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board, true); this.store.noteWrite(d.version);
       this.toast(`${KanbanApp.plural(d.deleted ?? n, "card", "cards")} deleted.`);
       if (this.archiveBoardId === board.id) this.renderArchive();
     } catch (e) { this.toast(e.message, true); }
@@ -1674,7 +1742,7 @@ class KanbanApp {
     if (!(await this.confirmDialog(`Archive all ${n} card${n === 1 ? "" : "s"} in "${list.title}"?\n\nThey can be restored from the board's Archive.`, { okLabel: "Archive all" }))) return;
     try {
       const d = await this.api.call("archive_list_cards", { boardId: board.id, listId: list.id });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
       this.toast(`${n} card${n === 1 ? "" : "s"} archived.`);
       if (this.archiveBoardId) this.renderArchive();
     } catch (e) { this.toast(e.message, true); }
@@ -1686,7 +1754,7 @@ class KanbanApp {
     const title = (inp?.value || "").trim() || "New list";
     try {
       const d = await this.api.call("create_list", { boardId, title });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
     } catch (e) { this.toast(e.message, true); }
   }
   async addCard(boardId, listId) {
@@ -1725,7 +1793,7 @@ class KanbanApp {
       // to the server's card instead of treating it as a new one.
       if (tempEl) tempEl.dataset.cardId = card.id;
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       // The stand-in was only a title. Swap in a real card element (tick,
       // labels, people, date, badges), so what is set on the new card next
       // shows on the board at once, not after the next full redraw.
@@ -1762,7 +1830,7 @@ class KanbanApp {
       const d = await this.api.call("move_card", { boardId, cardId, toListId, toIndex });
       // Silent: the card node was already moved optimistically — no re-render, no flash.
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
     } catch (e) {
       this.toast(e.message, true);
       // Roll back to server state.
@@ -1772,7 +1840,7 @@ class KanbanApp {
   async moveList(boardId, listId, toIndex) {
     try {
       const d = await this.api.call("move_list", { boardId, listId, toIndex });
-      this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+      this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
     } catch (e) { this.toast(e.message, true); }
   }
 
@@ -2142,7 +2210,7 @@ class KanbanApp {
       const access = root.querySelector("#share-access").value;
       try {
         const d = await this.api.call("share_board", { boardId: b.id, username, access });
-        this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+        this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
         this.toast(`Invited ${username} (${access}).`);
         this.renderShare();
       } catch (e) { this.toast(e.message, true); }
@@ -2150,7 +2218,7 @@ class KanbanApp {
     root.querySelectorAll("[data-unshare]").forEach((btn) => btn.addEventListener("click", async () => {
       try {
         const d = await this.api.call("unshare_board", { boardId: b.id, userId: btn.dataset.unshare });
-        this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+        this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
         this.renderShare();
       } catch (e) { this.toast(e.message, true); }
     }));
@@ -2619,7 +2687,7 @@ class KanbanApp {
         if (!sel.value) {
           const d = await this.api.call("import_board", { data: KanbanApp.slimTrello(data) });
           this.store.updateBoardInPlace(d.board);
-          this.store.version = d.version;
+          this.store.noteWrite(d.version);
           this.store.selectBoard(d.board.id);
           close();
           this.toast(`Imported “${d.board.title}”.`);
@@ -2777,7 +2845,7 @@ class KanbanApp {
 
     const d = await this.api.call("import_into_board", { boardId: board.id, payload: { lists: newLists, labels: newLabels, cards } });
     this.store.updateBoardInPlace(d.board);
-    this.store.version = d.version;
+    this.store.noteWrite(d.version);
     this.store.selectBoard(board.id);
     return { cards: d.imported };
   }
@@ -3073,7 +3141,7 @@ class KanbanApp {
           await this.claimOnClient(board, item, { listId, title, cardId }, local);
         } else {
           const d = await this.api.call("claim_inbox", { inboxId: item.id, boardId, listId, title, cardId });
-          this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+          this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
         }
         this.store.selectBoard(boardId);
         close();
@@ -3481,7 +3549,7 @@ class KanbanApp {
       const d = await this.api.call("fetch_cover", { boardId, cardId, replace });
       if (d.found) {
         this.store.updateBoardInPlace(d.board, true);
-        this.store.version = d.version;
+        this.store.noteWrite(d.version);
         this.refreshCardFace(boardId, cardId);
         if (this.modal.cardId === cardId) this.modal.refreshCover();
       } else if (manual) {
@@ -3553,7 +3621,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("set_card_assignees", { boardId, cardId, userIds });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
     } catch (e) {
       const now = this.store.boards.find((b) => b.id === boardId)?.cards?.find((x) => x.id === cardId);
       if (now && !e.conflict) now.assignees = before;
@@ -3584,7 +3652,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("set_item_assignee", { boardId, cardId, checklistId, itemId, userId: userId || "" });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
     } catch (e) {
       if (!e.conflict) item.assignee = before;
       this.toast(e.message, true);
@@ -3831,7 +3899,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("delete_card", { boardId, cardId });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
       this.syncBoard();
       archive();
     } catch (e) {
@@ -3863,7 +3931,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("set_card_labels", { boardId, cardId, labelIds });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
     } catch (e) {
       const now = this.store.boards.find((b) => b.id === boardId)?.cards?.find((x) => x.id === cardId);
       if (now && !e.conflict) now.labels = before;
@@ -3968,7 +4036,7 @@ class KanbanApp {
             labels: rows.map((r) => ({ ...(r.id ? { id: r.id } : {}), name: r.name.trim(), color: r.color })),
           });
           this.store.updateBoardInPlace(d.board);
-          this.store.version = d.version;
+          this.store.noteWrite(d.version);
           if (this.modal.cardId) this.modal.labelsChanged();
           close();
           this.toast("Labels saved.");
@@ -4019,7 +4087,7 @@ class KanbanApp {
     try {
       const d = await this.api.call("complete_card", { boardId, cardId, completed: next });
       this.store.updateBoardInPlace(d.board, true);
-      this.store.version = d.version;
+      this.store.noteWrite(d.version);
     } catch (e) {
       card.completed = !next;
       paint();
@@ -4370,7 +4438,7 @@ class KanbanApp {
       el.querySelector("[data-list-title]").addEventListener("change", async (e) => {
         try {
           const d = await this.api.call("update_list", { boardId: board.id, listId: l.id, title: e.target.value });
-          this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+          this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
         } catch (ex) { this.toast(ex.message, true); }
       });
       this.bindListMenu(el);
@@ -4389,7 +4457,7 @@ class KanbanApp {
         if (!(await this.confirmDialog(`Are you sure? "${list.title}" and its cards will be gone for good. This cannot be undone.`, { okLabel: "Yes, delete it", danger: true, focusCancel: true }))) return;
         try {
           const d = await this.api.call("delete_list", { boardId: board.id, listId: l.id });
-          this.store.updateBoardInPlace(d.board); this.store.version = d.version;
+          this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
         } catch (ex) { this.toast(ex.message, true); }
       });
       el.querySelector("[data-add-card]")?.addEventListener("click", () => this.addCard(board.id, l.id));

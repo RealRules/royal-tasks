@@ -7,6 +7,8 @@ class ApiClient {
   /** Actions the server serves over GET; everything else must be POST. */
   /** Actions whose stale board version the server refuses (api/index.php). */
   static CLAIM_CHECKED = new Set(["seal_board_content", "save_board_key", "save_labels"]);
+  /** Actions that may rightly take minutes (a large import, sealing a whole board). */
+  static SLOW = new Set(["import_into_board", "import_board", "seal_board_content", "send_test_mail", "upgrade"]);
   static READ_ONLY = new Set(["me", "poll", "list_boards", "list_users", "get_inbox", "get_board_key", "preview_delete_user", "calendar_settings", "calendar_names", "admin_settings"]);
 
   constructor(base = "api/index.php") {
@@ -83,6 +85,7 @@ class ApiClient {
       }
     };
     note(data.board);
+    note(data.target);
     if (Array.isArray(data.boards)) data.boards.forEach(note);
   }
 
@@ -111,6 +114,27 @@ class ApiClient {
     }
     if (now !== null) this.userId = now;
     return this.csrfToken;
+  }
+
+  /**
+   * Send a write that must outlive the page (it is being hidden or closed):
+   * a keepalive request, not waited for, with the same session guards,
+   * encryption hook, CSRF token and version stamp as send(). Only for
+   * writes that are safe to repeat; nothing comes back to act on.
+   */
+  beacon(action, params = {}) {
+    if (this.sessionDead || !this.csrfToken || ApiClient.READ_ONLY.has(action)) return;
+    try {
+      if (this.beforeSend) params = this.beforeSend(action, params) || params;
+      fetch(`${this.base}?action=${encodeURIComponent(action)}`, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": this.csrfToken },
+        body: JSON.stringify(this.withBoardVersion(params)),
+      }).catch(() => {});
+    } catch { /* the page is going; the queue sends it if it stays */ }
   }
 
   call(action, params = {}, options = {}) {
@@ -150,19 +174,46 @@ class ApiClient {
       opts.body = JSON.stringify(this.withBoardVersion(params));
     }
 
-    let res;
-    try {
-      res = await fetch(url, opts);
-    } catch {
+    // A request that hangs (a phone between networks) is given up after a
+    // while, like one that failed. Without it, a write that never came back
+    // held every later write to its board in the queue for good, and the
+    // board stopped taking news, with nothing on screen to say so.
+    const abort = new AbortController();
+    const limit = ApiClient.SLOW.has(action) ? 180000 : (readOnly ? 30000 : 45000);
+    const timer = setTimeout(() => abort.abort(), limit);
+    opts.signal = abort.signal;
+    const lost = () => {
       // Nothing came back at all: offline, the server down, the network gone.
       this.onNetwork?.(false);
-      const err = new Error("No connection to the server.");
+      const err = new Error(abort.signal.aborted
+        ? "The server did not answer in time. Check the connection and try again."
+        : "No connection to the server.");
       err.network = true;
-      throw err;
+      return err;
+    };
+    let res;
+    let data = null;
+    try {
+      try {
+        res = await fetch(url, opts);
+      } catch {
+        throw lost();
+      }
+      try { data = await res.json(); } catch {
+        if (abort.signal.aborted) throw lost();
+        this.onNetwork?.(true);
+        const err = new Error(`Server error (HTTP ${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
     }
     this.onNetwork?.(true);
-    let data = null;
-    try { data = await res.json(); } catch { throw new Error(`Server error (HTTP ${res.status})`); }
+    // Signed out on the server (the session and the remembered device both
+    // gone): say so, rather than keep a board on screen that no longer
+    // changes, or call it a lost connection.
+    if (res.status === 401 && action !== "me" && action !== "login") this.onSignedOut?.();
 
     // A response for another account than the one this page belongs to
     // (another tab signed in as someone else): its token is not adopted, and

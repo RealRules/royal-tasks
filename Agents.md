@@ -25,6 +25,20 @@ board is followed the same way: the dialog is never redrawn for it, which
 emptied the comment box and any field half written.
 Several people can add, move and remove cards on one board at the same time
 (see `persist()` under Security invariants).
+The poll asks for what changed since the change counter it last saw
+(`Store.version`). The reply to one of our own writes moves that mark only
+when our write was the one change since (`Store.noteWrite`: the new number
+is exactly one more); taking the reply's number whatever it was skipped a
+change someone else made just before ours, and a list stayed without it.
+A request that gets no answer is given up after 45 seconds (30 for a read,
+3 minutes for an import or sealing a board) and counts as a lost connection
+(red bar); a hung request used to hold every later write to its board, and
+the board stopped taking news, with nothing on screen. Signed out on the
+server while the page is open (an answer 401: the session and the remembered
+device both gone), the page says so and starts over at the sign-in form,
+which says why (`ApiClient.onSignedOut`). At start-up, a server that does not
+answer is not taken for being signed out: the loading screen says so and
+tries again (`KanbanApp.startRequest`); only an answer shows the sign-in form.
 
 The phone's keyboard (`assets/js/viewport.js`): on Android the viewport meta's
 `interactive-widget=resizes-content` makes the keyboard shrink the layout, so
@@ -52,11 +66,13 @@ the browser and the server stores only ciphertext. The board title stays
 plaintext so the sidebar can list boards without unlocking each one.
 
 ## Detailed Card Management:
-Checklists: Add, track, and complete sub-tasks within any card. A progress indicator provides quick visibility on task completion. When adding a checklist, it gets added immediately and can be renamed later; while the server saves it, a dashed row with a spinner stands in its place and "+ Checklist" is busy (`.checklist-saving`, `.btn.is-busy`; "Post" on a comment the same, a small button). When adding a checklist item, enter adds it, moving to the next item to enter.
+Checklists: Add, track, and complete sub-tasks within any card. A progress indicator provides quick visibility on task completion. When adding a checklist, it gets added immediately and can be renamed later; while the server saves it, a dashed row with a spinner stands in its place and "+ Checklist" is busy (`.checklist-saving`, `.btn.is-busy`; "Post" on a comment the same, a small button). When adding a checklist item, enter adds it, moving to the next item to enter. A deleted item slides out and folds away (`CardModal.deleteItem`, a quarter second, non-modal) before its delete is queued; a run of deletes on one card goes to the server in one request (`delete_items`, which skips ids already gone, so sending one twice is harmless), and deletes still waiting when the app is hidden or closed are sent at once as a keepalive request that outlives the page (`flushItemDeletes`, `ApiClient.beacon`); a desktop browser also asks before leaving while item changes are on their way.
 Cards have a main description, comments, and optional finish date. A card on the board is compact: the tick, the title, the 🌐 of a card that links somewhere and the finish date share the first line; labels, badges (description, checklist, comments, attachments) and people share one line under it (`buildCardEl`), wrapping only when they must.
 Cards can be archived and deleted with confirmations. Every board has an archive button showing previous archived cards, and the archive can be emptied in one go (`empty_archive`, after two confirmations). A list's ⋯ menu archives all its cards, and deleting a list asks twice.
 Minimize repaint when added or moving cards: add and move update the DOM in place (optimistic), the server call confirms silently, and a failure rolls back. Checklist items the same: adding, moving and deleting one is an op (`CardModal.queueItemOp`) shown at once and applied over every newer copy of the board until the server has it (`applyItemOps`); the ops go to the server one at a time, in order, each with the item's id as it is by then (a new item's real id, a moved item's new one); a poll does not replace a board with ops on their way (`Store.heldBoards`); a failed op reloads the boards. A new item not yet saved is shown faint and cannot be ticked or edited. A new item scrolls into view with the field below it, measured against the visible part of the screen, so on a phone it stays above the keyboard, also when the keyboard opens or changes height (`CardModal.revealNewItem`). An item emptied and confirmed (Enter or its ✓) is deleted; one left empty by clicking elsewhere keeps its text. A dragged item is held like a card: a lifted copy (not tilted) follows the pointer from where it was grabbed (`.item-drag-layer`), its row stays in the list as a dashed gap where it would land, the cursor is a closed hand throughout, and on release the copy glides into the gap. The drag takes the row as it is on screen when it starts (found again by the item's id): a hold or the first pixels of a mouse drag take a moment, and a redraw in between (a save, a poll) left the pressed row off the page, which showed the copy in the top left corner one word per line and dropped a second row for the item into the list.
-The card dialog only opens for a card the board holds; one still being saved says so instead. Closing always works: a save that fails while closing is logged and the dialog closes anyway, and a dialog left on screen without a card closes too (it once stayed open with nothing able to close it). Its title row (with ⋯ and ✕) stays at the top while a long card scrolls (`.cm-head`).
+The card dialog only opens for a card the board holds; one still being saved says so instead. Closing always works: a save that fails while closing is logged and the dialog closes anyway, and a dialog left on screen without a card closes too (it once stayed open with nothing able to close it). Its title row (with ⋯ and ✕) stays at the top while a long card scrolls (`.cm-head`). The title there wraps onto as many lines as it needs (a textarea that grows, `CardModal.fitTitle`, at most 40% of the screen); it is still one line of text: Enter closes the card, and a pasted line break becomes a space. A comment is posted with Enter (Shift+Enter for a new line) or the box's ✓; there is no Post button, and while it is sent the box is faint with a spinner and keeps its text until the server has it.
+A card moves to another board from its ⋯ menu ("Move to another board…", `move_card_to_board`): a small dialog offers the boards the user can edit and their lists, and the card goes to the top of the chosen list with its checklists, comments, activity and files; labels go across where the other board has the same one (name and colour, else name), people where they are on that board, the title image with its file. While it moves, a progress toast names each step (copying, each file with its upload percentage, removing the original) and the card on the board is faint with a spinner; a failure puts it back. A toast then offers to open the other board.
+With an end-to-end board on either side (both must be unlocked; a locked one is listed but cannot be chosen), the browser does what the server cannot (`CardModal.moveToBoard`, `finishMove`): it sends every text of the card as it is to be stored on the other board, sealed for it by `RKE2E.sealMove` when that board is end-to-end, and the other board's label ids (`matchLabels`); the server makes the copy from that text only; the browser then uploads each file again to the new card (decrypted from the old board, encrypted for the new one where it is end-to-end), sets the title image, and only then deletes the original. Moving off an end-to-end board onto an ordinary one makes the card readable to the server: the dialog says so in red and its button reads "Move and decrypt".
 An open card keeps the keyboard focus: when the window comes back (or the dialog is redrawn) and the element that had it is gone, the card takes it (`CardModal.reclaimFocus`); a field that still has it keeps it.
 A text box being edited in the card dialog (title, description, a comment, a checklist item or title, the calendar name) has a ✓ (`CardModal.attachDone`): it saves as leaving the box would, takes the focus away, and the box flashes green with a ✓ badge.
 Descriptions: Rich descriptions to capture all necessary context for a task.
@@ -637,6 +653,21 @@ These hold today and must not regress:
   names tables and constraints) is logged, never returned, although it is a
   RuntimeException. The console line names the
   app, its build and the copyright only.
+- Moving a card to another board (`BoardService::moveCardToBoard`) needs edit
+  rights on both boards. With an end-to-end board on either side the server
+  carries none of the card's own text across: every title, description,
+  checklist title, item and comment must come from the browser (`content`,
+  sealed for an end-to-end target by `RKE2E.sealMove`, which refuses a
+  locked one), or the move is refused; an item's page title and icon are
+  dropped; files are not copied (the browser uploads them again) and the
+  original is not deleted (the browser does that last). Otherwise it
+  writes the card to the other board as a new card, with fresh server-minted
+  ids for it and every checklist, item, comment, activity entry and
+  attachment (files copied and sealed again under new names through
+  `Uploads::copyStored`), and only then deletes the original (rows first,
+  then its files). It never re-parents an existing row: ids stay owned by
+  their board (see the child-row rule above). A failure in between leaves
+  the card on both boards, never on neither.
 - A comment is deleted only by its author (a viewer can comment, so can take
   it back) or by the board's owner (`deleteComment`); an editor cannot delete
   someone else's comment. The dialog shows ✕ only where the server allows it.
