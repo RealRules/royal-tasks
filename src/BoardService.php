@@ -125,10 +125,10 @@ final class BoardService
     {
         // The store answers "boards this user may see" directly; loading
         // every board and filtering in PHP does not survive a thousand users.
-        // Membership is the only thing that grants sight of a board, so the
-        // admin flag is always false here — an admin is not a member of boards
-        // they were not invited to.
-        $boards = $this->store->boardsVisibleTo((string)$user['id'], false);
+        // Membership is the only thing that grants sight of a board (there is
+        // no "admin sees all" flag): an admin is not a member of boards they
+        // were not invited to.
+        $boards = $this->store->boardsVisibleTo((string)$user['id']);
         foreach ($boards as &$b) {
             $b['myRole'] = Helpers::boardRole($user, $b);
         }
@@ -562,7 +562,7 @@ final class BoardService
 
     // ---------- cards ----------
 
-    /** @return array<string,mixed> card ref index */
+    /** Where the card is in the board's card array; answers 404 when it is not there. */
     private function cardIndex(array $board, string $cardId): int
     {
         foreach ($board['cards'] as $i => $c) {
@@ -571,7 +571,6 @@ final class BoardService
             }
         }
         Helpers::fail('Card not found.', 404);
-        return -1; // unreachable
     }
 
     public function createCard(array $user, string $boardId, string $listId, string $title): array
@@ -720,7 +719,7 @@ final class BoardService
      * then deletes this one (`finish` in the answer).
      *
      * @param array<string,mixed>|null $content
-     * @param list<string>|null $labelIds
+     * @param array<mixed>|null $labelIds from the request: anything, checked here
      * @return array{board:array<string,mixed>,target:array<string,mixed>,card:array<string,mixed>,finish:bool}
      */
     public function moveCardToBoard(array $user, string $boardId, string $cardId, string $toBoardId, string $toListId,
@@ -1215,7 +1214,7 @@ final class BoardService
      * the page goes, see CardModal.flushItemDeletes). An id the card no
      * longer has is skipped, so sending one twice does no harm.
      *
-     * @param list<string> $itemIds
+     * @param array<mixed> $itemIds from the request: anything, checked here
      */
     public function deleteItems(array $user, string $boardId, string $cardId, array $itemIds): array
     {
@@ -1401,7 +1400,7 @@ final class BoardService
                 $kept[] = $a;
             }
         }
-        $b['cards'][$i]['attachments'] = array_values($kept);
+        $b['cards'][$i]['attachments'] = $kept;
         if (($b['cards'][$i]['cover'] ?? null) === $attachmentId) {
             $b['cards'][$i]['cover'] = null; // it was the title image
         }
@@ -1722,7 +1721,6 @@ final class BoardService
             }
         }
         Helpers::fail('That item is not on this card.', 404);
-        return '';
     }
 
     /** An imported comment's author as shown: the importer's own name, else "Name (imported)". */

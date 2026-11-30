@@ -232,8 +232,8 @@ interface StorageInterface
     /**
      * What this backend is, for diagnostics.
      *
-     * @return array{driver:string,label:string,detail:string}
-     *   driver is a stable key; label and detail are for humans.
+     * @return array{driver:string,label:string}
+     *   driver is a stable key; label is for humans (never the database's name).
      */
     public function describe(): array;
 }

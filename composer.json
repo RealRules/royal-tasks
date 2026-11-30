@@ -1,0 +1,38 @@
+{
+    "name": "realrules/royal-tasks",
+    "description": "A self-hosted Kanban app with optional end-to-end encryption per board. Not a library: the app needs no Composer to run (upload the folder, open install.php). This file states the server requirements and holds the development tools.",
+    "type": "project",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/RealRules/royal-tasks",
+    "require": {
+        "php": ">=8.4",
+        "ext-dom": "*",
+        "ext-filter": "*",
+        "ext-json": "*",
+        "ext-libxml": "*",
+        "ext-openssl": "*",
+        "ext-pdo": "*",
+        "ext-pdo_mysql": "*",
+        "ext-session": "*"
+    },
+    "suggest": {
+        "ext-curl": "Fetching title images, page titles and site icons for links (WebCover); the S3 backup script",
+        "ext-gd": "Scaling a link's site icon to 32 px",
+        "ext-mbstring": "Faster character-safe text limits (a fallback is built in)",
+        "ext-fileinfo": "Checking an upload's type by its content",
+        "ext-zlib": "Reading compressed web pages for title images",
+        "ext-simplexml": "The S3 backup script (backups3.php)",
+        "ext-bz2": "Smaller database dumps in the S3 backups"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.1"
+    },
+    "scripts": {
+        "analyse": "phpstan analyse --memory-limit=1G",
+        "check": "@composer check-platform-reqs --no-dev"
+    },
+    "config": {
+        "sort-packages": true,
+        "platform-check": false
+    }
+}

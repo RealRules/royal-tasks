@@ -48,3 +48,7 @@ Thumbs.db
 
 # Claude Code's local working folders.
 /.claude/
+
+# Composer (development tools only: composer install, then composer analyse).
+/vendor/
+/.phpstan-cache/

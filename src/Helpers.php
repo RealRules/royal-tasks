@@ -70,7 +70,7 @@ final class Helpers
     }
 
     /** @param mixed $data */
-    public static function json($data, int $status = 200): void
+    public static function json($data, int $status = 200): never
     {
         $body = json_encode($data, JSON_UNESCAPED_UNICODE);
         if ($body === false) {
@@ -89,7 +89,7 @@ final class Helpers
         exit;
     }
 
-    public static function fail(string $message, int $status = 400, array $extra = []): void
+    public static function fail(string $message, int $status = 400, array $extra = []): never
     {
         self::json(array_merge(['ok' => false, 'error' => $message], $extra), $status);
     }
@@ -101,7 +101,7 @@ final class Helpers
      * Goes to the server's configured error log — the app writes nothing under
      * the web root, where a log file would be downloadable.
      */
-    public static function failInternal(Throwable $e): void
+    public static function failInternal(Throwable $e): never
     {
         error_log(sprintf(
             'Royal Tasks: %s: %s in %s:%d',

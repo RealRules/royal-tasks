@@ -44,12 +44,10 @@ final class MysqlSchema
 
     private const TABLE = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
 
-    /**
-     * Timestamps keep milliseconds. Plain DATETIME truncates to the second,
-     * which loses precision on imported data and makes the order of two
-     * comments written in the same second arbitrary.
-     */
-    private const TIME = 'DATETIME(3)';
+    // Timestamps keep milliseconds (DATETIME(3), written out in the tables
+    // below). Plain DATETIME truncates to the second, which loses precision
+    // on imported data and makes the order of two comments written in the
+    // same second arbitrary.
 
     /** Order key. 10 decimal places allows ~30 subdivisions between neighbours. */
     private const POSITION = 'DECIMAL(20,10) NOT NULL DEFAULT 0';

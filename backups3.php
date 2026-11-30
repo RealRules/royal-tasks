@@ -1189,7 +1189,7 @@ try {
         // The app's own bootstrap: config.php (or ROYAL_KANBAN_CONFIG), the
         // database settings and the upload folder, resolved as the app does.
         require $root . '/src/bootstrap.php';
-        if (!defined('RK_DB_CONFIG') || !is_array(RK_DB_CONFIG) || !RK_DB_CONFIG) {
+        if (!is_array(RK_DB_CONFIG) || !RK_DB_CONFIG) {
             throw new RuntimeException('The app is not installed (no database settings in config.php).');
         }
     }

@@ -197,7 +197,7 @@ function rk_installed(): bool
  * Throws when the app has not been installed, so an entry point can answer
  * with "open install.php" instead of a stack trace.
  */
-function rk_storage(): StorageInterface
+function rk_storage(): MysqlStorage
 {
     static $store = null;
     if ($store === null) {

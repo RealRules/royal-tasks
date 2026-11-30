@@ -268,7 +268,7 @@ final class Uploads
         } catch (Throwable) {
             return false;
         }
-        return is_array($info) && in_array((string)($info['mime'] ?? ''), ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true);
+        return is_array($info) && in_array((string)$info['mime'], ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true);
     }
 
     /** Copy a stored file into a board's directory. Returns the new stored path or null. */

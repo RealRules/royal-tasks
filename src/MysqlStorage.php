@@ -1028,7 +1028,7 @@ final class MysqlStorage implements StorageInterface
         // key and an explicit false are not the same thing to a strict compare.
         $doc['mustChangePassword'] = (int)$r['must_change_password'] === 1;
         // The profile (v10). The email is sealed at rest under the user's id.
-        $doc['email'] = isset($r['email']) && $r['email'] !== null && $r['email'] !== ''
+        $doc['email'] = isset($r['email']) && $r['email'] !== ''
             ? AtRest::open((string)$r['email'], 'user:' . $r['id']) : '';
         $doc['avatar'] = (string)($r['avatar'] ?? '');
         if ($r['password_changed_at'] !== null) {
@@ -1108,7 +1108,7 @@ final class MysqlStorage implements StorageInterface
      */
     private function assembleBoards(array $ids): array
     {
-        $ids = array_values(array_unique(array_filter($ids, fn($i) => is_string($i) && $i !== '')));
+        $ids = array_values(array_unique(array_filter($ids, fn($i) => $i !== '')));
         if ($ids === []) {
             return [];
         }
@@ -1296,7 +1296,7 @@ final class MysqlStorage implements StorageInterface
                     'username' => (string)$m['author_name'],
                     'text' => $this->open($m['body'], $cards[$m['card_id']]['boardId']),
                     'createdAt' => self::toIso($m['created_at']),
-                    'editedAt' => isset($m['edited_at']) && $m['edited_at'] !== null ? self::toIso($m['edited_at']) : null,
+                    'editedAt' => isset($m['edited_at']) ? self::toIso($m['edited_at']) : null,
                 ];
             }
 

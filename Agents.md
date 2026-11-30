@@ -117,6 +117,12 @@ never touches its `config.php`, `uploads/` or hardening files.
 
 The frontend is designed with Javascript ES6 classes. For now it is browser-based, but consider future Desktop and Mobile versions.
 
+There are no PHP dependencies and no Composer at run time; `composer.json`
+states the server requirements (PHP 8.4, pdo_mysql, dom, openssl, …) and
+holds development tools only: PHPStan (`composer analyse`, level 5, kept at
+no errors; `phpstan.neon`). `Helpers::json()`/`fail()` end the request and
+are typed `never`, so code after them is known not to run.
+
 Styling is Tailwind CSS v4, compiled to a static file (`npm run build:css`)
 rather than loaded from a CDN, so the page keeps a strict CSP and works
 offline. Theme tokens and components live in `styles/app.css`.

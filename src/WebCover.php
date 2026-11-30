@@ -54,7 +54,7 @@ final class WebCover
         }
         [$bytes, $source] = self::get($img, self::MAX_IMAGE_BYTES, array_keys(self::IMAGE_TYPES), $allowPrivate);
         $info = @getimagesizefromstring($bytes);
-        $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+        $mime = is_array($info) ? (string)$info['mime'] : '';
         if (!isset(self::IMAGE_TYPES[$mime])) {
             throw new RuntimeException('The page\'s image is not a PNG, JPEG, GIF or WebP.');
         }
@@ -163,7 +163,7 @@ final class WebCover
     public static function iconData(string $bytes): ?string
     {
         $info = @getimagesizefromstring($bytes);
-        $mime = is_array($info) ? (string)($info['mime'] ?? '') : '';
+        $mime = is_array($info) ? (string)$info['mime'] : '';
         $isIco = $mime === 'image/vnd.microsoft.icon' || $mime === 'image/x-icon'
             || (!is_array($info) && strlen($bytes) > 6 && substr($bytes, 0, 4) === "\x00\x00\x01\x00");
         if ($isIco) {
@@ -172,7 +172,7 @@ final class WebCover
         if (!isset(self::IMAGE_TYPES[$mime])) {
             return null;
         }
-        if (function_exists('imagecreatefromstring') && (($info[0] ?? 0) > 32 || strlen($bytes) > self::ICON_BYTES)) {
+        if (function_exists('imagecreatefromstring') && ($info[0] > 32 || strlen($bytes) > self::ICON_BYTES)) {
             $src = @imagecreatefromstring($bytes);
             if ($src !== false) {
                 $dst = imagecreatetruecolor(32, 32);
@@ -339,7 +339,7 @@ final class WebCover
             throw new RuntimeException('Only plain http(s) web addresses are fetched.');
         }
         $port = (int)($p['port'] ?? ($scheme === 'https' ? 443 : 80));
-        if (!in_array($port, [80, 443], true) && ($port < 1024 || $port > 65535)) {
+        if (!in_array($port, [80, 443], true) && $port < 1024) {
             throw new RuntimeException('That port is not fetched.');
         }
         if (filter_var($host, FILTER_VALIDATE_IP)) {

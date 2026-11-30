@@ -490,7 +490,8 @@ if ($installed && PHP_SAPI !== 'cli') {
     }
 
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'migrate' && !$errors) {
-        if (!$isAdmin) {
+        // An administrator was found through the store, so it is there.
+        if (!$isAdmin || $rkStore === null) {
             $needsAdmin = true;
         } else {
             try {

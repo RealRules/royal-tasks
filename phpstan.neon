@@ -1,0 +1,22 @@
+# Static analysis of the PHP code: composer install, then composer analyse.
+# A development tool only; nothing here is needed to run the app.
+parameters:
+    level: 5
+    paths:
+        - src
+        - api
+        - install.php
+        - upgrade.php
+        - backups3.php
+        - router.php
+    bootstrapFiles:
+        - tests/phpstan-constants.php
+    # These come from config.php or the environment, so their values vary;
+    # RK_DB_CONFIG is null until install.php has run.
+    dynamicConstantNames:
+        RK_TRUST_PROXY: bool
+        RK_TRUSTED_PROXIES: int
+        RK_MAIL_CONFIG: 'array<string, mixed>'
+        RK_DB_CONFIG: 'array<string, mixed>|null'
+        BS_WEB: bool
+    tmpDir: .phpstan-cache

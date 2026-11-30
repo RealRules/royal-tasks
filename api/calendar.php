@@ -20,7 +20,7 @@ function rk_calendar_deny(int $code): never
     exit;
 }
 
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET' && ($_SERVER['REQUEST_METHOD'] ?? '') !== 'HEAD') {
+if ($_SERVER['REQUEST_METHOD'] !== 'GET' && $_SERVER['REQUEST_METHOD'] !== 'HEAD') {
     header('Allow: GET, HEAD');
     rk_calendar_deny(405);
 }

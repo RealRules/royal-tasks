@@ -76,7 +76,7 @@ final class Mailer
             return $host !== '' && strtolower($host) !== 'localhost';
         }
         $prog = strtok((string)ini_get('sendmail_path'), ' ');
-        return $prog !== false && $prog !== '' && @is_executable($prog);
+        return $prog !== false && @is_executable($prog);
     }
 
     /** The sendmail program to run directly, or null when there is none (or no way to run it). */

@@ -143,6 +143,24 @@ Optional settings: `RK_BASE` (default `http://127.0.0.1:8080`),
 sending any, start the server with `ROYAL_KANBAN_MAIL_LOG=/some/folder`: every
 email is written there as a file instead.
 
+### Static analysis (PHPStan)
+
+`composer.json` holds the PHP side's development tools and states the server
+requirements. The app itself needs no Composer: it loads its own classes
+(`src/bootstrap.php`) and has no PHP dependencies, so there is nothing to
+install on a server, and `vendor/` never goes into a release.
+
+```bash
+composer install     # PHPStan, into vendor/ (git-ignored)
+composer analyse     # PHPStan at level 5 over src/, api/ and the entry points
+composer check       # does this PHP have the extensions the app needs?
+```
+
+`phpstan.neon` sets the level and the paths; `tests/phpstan-constants.php`
+defines, for the analysis only, the constants `bootstrap.php` makes from
+`config.php`. Level 5 is clean and should stay that way. Level 6 adds only
+missing array types in doc comments (`array<string,mixed>` and the like).
+
 ### By hand
 
 1. Fresh install → sign in as master → forced password change.
