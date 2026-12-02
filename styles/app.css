@@ -437,8 +437,8 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     overflow-wrap: anywhere;
   }
   /* The title row lines up on the title's first line, however many it has. */
-  .cm-head > .card-check.lg { margin-top: 7px; }
-  .cm-head > .card-link.lg { margin-top: 8px; }
+  .cm-titlerow > .card-check.lg { margin-top: 7px; }
+  .cm-titlerow > .card-link.lg { margin-top: 8px; }
   .input.input-bare.cm-title:hover:not(:disabled) { border-color: transparent; }
   .input.input-bare.cm-title:focus { padding-left: 8px; padding-right: 8px; }
   .input.cm-due { width: auto; min-height: 32px; padding: 4px 10px; }
@@ -506,6 +506,9 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
 
   /* An item's text is edited by clicking it. */
   .check-item .check-text-edit { cursor: text; }
+  /* An item's text may shrink below its longest word: a long address wraps
+     inside the row rather than pushing the dialog wider than the screen. */
+  .check-item > .flex-1 { min-width: 0; overflow-wrap: anywhere; }
   .check-item .check-edit { padding: 3px 8px; font-size: 14px; }
   /* An item that is a web address: the site's icon and the page's title. */
   .check-item .item-link { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -816,6 +819,35 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     margin: -12px -20px 0;
     padding: 12px 20px 6px;
     background: var(--card);
+  }
+  /* The card dialog's first line: the list the card is in, small and grey. */
+  .cm-listname {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* What the card does not use yet, as a row of buttons (layoutSections). */
+  .cm-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .cm-actions[hidden], .cm-due-row[hidden], #cm-checklist-head[hidden] { display: none; }
+  .cm-actions .btn { border: 1.5px solid var(--line); }
+  .cm-due-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .cm-slot { display: contents; }
+  /* A comment on its way out: faint, with a spinner, and nothing to press. */
+  .comment-deleting { position: relative; opacity: .55; pointer-events: none; }
+  .comment-deleting::after {
+    content: "";
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 2.5px solid color-mix(in oklab, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: card-saving-spin .7s linear infinite;
   }
   /* A card on its way to the server: faint, with a spinner on its right. */
   .card.card-saving { opacity: .75; padding-right: 34px; }

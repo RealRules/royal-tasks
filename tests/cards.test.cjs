@@ -163,7 +163,8 @@ const WATCH_LOGIN = () => {
     const up = root.querySelector('#cm-upload');
     return {
       listSelect: !!root.querySelector('#cm-list, select'),
-      dateBelow: due.top > root.querySelector('#cm-desc-view').getBoundingClientRect().bottom,
+      dateBelow: due.top > root.querySelector('#cm-title').getBoundingClientRect().bottom && due.bottom < root.querySelector('#cm-desc-view').getBoundingClientRect().top
+        && root.querySelector('#cm-due-btn')?.hidden === true,
       titleBorder: getComputedStyle(root.querySelector('#cm-title')).borderTopColor,
       noComments: /No comments yet/.test(root.textContent),
       dueCls: root.querySelector('#cm-due').className,
@@ -181,7 +182,7 @@ const WATCH_LOGIN = () => {
     };
   });
   ok(!dlg.listSelect, 'no list dropdown in the card dialog');
-  ok(dlg.dateBelow, 'the finish date sits on a line below the description');
+  ok(dlg.dateBelow, 'a card with a date shows it on its own line under the title (its Date button gone from the row)');
   ok(/rgba\(0, 0, 0, 0\)|transparent/.test(dlg.titleBorder), `no border around the title (${dlg.titleBorder})`);
   ok(!dlg.noComments, 'no "No comments yet."');
   ok(/due-yellow/.test(dlg.dueCls), 'the dialog colours the date too (2 days: yellow)');
@@ -707,6 +708,95 @@ const WATCH_LOGIN = () => {
   'once the server answers, start-up goes on');
   await q3.close();
   await ctxB.close();
+
+  console.log('Card dialog: header and the row of buttons');
+  // A bare card: its list's name on the first line, and a button each for
+  // what it does not use yet.
+  const bare = await p.evaluate(async (bid) => {
+    const app = window.app, b = app.store.boards.find((x) => x.id === bid);
+    const d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'Bare card' });
+    app.store.updateBoardInPlace(d.board);
+    return { cid: d.card.id, list: b.lists[0].title };
+  }, setup.boardId);
+  await p.keyboard.press('Escape').catch(() => {});
+  await sleep(300);
+  await p.click(`#lists .card[data-card-id="${bare.cid}"] .card-title`);
+  await p.waitForSelector('#card-modal #cm-comment');
+  const rowOf = () => p.evaluate(() => [...document.querySelectorAll('#cm-actions > *')].filter((e) => !e.hidden)
+    .map((e) => (e.matches('.menu') ? e.querySelector('button') : e).textContent.replace(/[^A-Za-z]/g, '')));
+  const head = await p.evaluate(() => ({
+    list: document.getElementById('cm-listname').textContent,
+    order: ['#cm-listname', '#cm-title', '#cm-actions'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().top)),
+    hidden: ['#cm-labels', '#cm-people', '#cm-due-row', '#cm-checklist-head'].map((s) => document.querySelector(s).hidden),
+  }));
+  ok(head.list === bare.list, `the first line names the card's list (${head.list})`);
+  ok(head.order[0] < head.order[1] && head.order[1] < head.order[2], 'list name, then tick and title, then the buttons');
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(['Labels', 'People', 'Date', 'Checklist']) && head.hidden.every(Boolean),
+    'a bare card: Labels, People, Date and Checklist as buttons, none of their lines shown', JSON.stringify(await rowOf()));
+  // Date: its line opens, its button goes.
+  await p.click('#cm-due-btn');
+  ok(await p.evaluate(() => !document.getElementById('cm-due-row').hidden && document.getElementById('cm-due-btn').hidden),
+    'Date opens the date line in place of its button');
+  // A label: once chosen (and the menu closed) Labels moves to the labels line.
+  await p.evaluate(async (bid) => {
+    const d = await window.app.api.call('save_labels', { boardId: bid, labels: [{ name: 'Urgent', color: '#d1242f' }] });
+    window.app.store.updateBoardInPlace(d.board);
+  }, setup.boardId);
+  await sleep(200);
+  await p.click('#cm-labels-btn');
+  await p.click('#cm-labels-menu [data-label-id]');
+  await p.keyboard.press('Escape');
+  await sleep(400);
+  const lab = await p.evaluate(() => ({
+    line: !document.getElementById('cm-labels').hidden,
+    btnThere: !!document.querySelector('#cm-labels #cm-labels-btn'),
+    chips: document.querySelectorAll('#cm-label-chips .cm-label').length,
+  }));
+  ok(lab.line && lab.btnThere && lab.chips === 1, 'a label chosen: the labels get their own line, with the Labels button', JSON.stringify(lab));
+  // Checklist: the button makes one, and moves to the checklists' header.
+  await p.click('#cm-add-list');
+  await p.waitForFunction(() => document.querySelectorAll('#cm-checklists .cm-checklist').length === 1, { timeout: 5000 }).catch(() => {});
+  ok(await p.evaluate(() => !document.getElementById('cm-checklist-head').hidden && !!document.querySelector('#cm-add-list-slot #cm-add-list')
+    && /\+ Checklist/.test(document.getElementById('cm-add-list').textContent)),
+  'a checklist added: the checklists get their header, with "+ Checklist" on it');
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(['People']), `what is left in the row: ${JSON.stringify(await rowOf())}`);
+  ok(await p.evaluate(() => !!document.getElementById('cm-upload') && !document.querySelector('#cm-actions #cm-upload')),
+    'Attach files stays in the Attachments section');
+
+  // A comment being deleted is faint with a spinner until it is gone.
+  await p.evaluate((bid, cid) => window.app.api.call('add_comment', { boardId: bid, cardId: cid, text: 'Short lived' })
+    .then((d) => { window.app.store.updateBoardInPlace(d.board, true); window.app.modal.refreshComments(); }), setup.boardId, bare.cid);
+  await p.waitForSelector('#cm-comments [data-del-comment]');
+  await p.evaluate(() => {
+    window.__delSeen = false;
+    new MutationObserver(() => { if (document.querySelector('#cm-comments .comment-deleting')) window.__delSeen = true; })
+      .observe(document.getElementById('card-modal'), { subtree: true, attributes: true, attributeFilter: ['class'] });
+  });
+  await p.click('#cm-comments [data-del-comment]');
+  await p.waitForSelector('#confirm-modal:not(.hidden) [data-confirm-ok]', { timeout: 3000 });
+  await p.click('#confirm-modal [data-confirm-ok]');
+  await p.waitForFunction(() => !document.querySelector('#cm-comments [data-comment]'), { timeout: 5000 }).catch(() => {});
+  ok(await p.evaluate(() => window.__delSeen && !document.querySelector('#cm-comments [data-comment]')),
+    'deleting a comment shows it faint with a spinner, then it goes');
+
+  // Long addresses wrap inside the dialog, on a phone too.
+  await p.setViewport({ width: 390, height: 800 });
+  const longUrl = 'https://www.example.com/a/very/long/path/without/any/spaces/at/all?query=parameter&utm_source=newsletter&utm_campaign=x';
+  await p.evaluate(async (bid, cid, url) => {
+    const app = window.app;
+    const k = app.store.boards.find((b) => b.id === bid).cards.find((c) => c.id === cid).checklists[0];
+    await app.api.call('update_card', { boardId: bid, cardId: cid, description: `<p>${url}</p>` });
+    await app.api.call('add_item', { boardId: bid, cardId: cid, checklistId: k.id, text: `Read ${url}` });
+    const d = await app.api.call('add_comment', { boardId: bid, cardId: cid, text: url });
+    app.store.updateBoardInPlace(d.board, true);
+    app.modal.followBoard();
+    app.modal.refreshChecklists();
+  }, setup.boardId, bare.cid, longUrl);
+  await sleep(500);
+  const fit = await p.evaluate(() => { const b = document.querySelector('#card-modal .modal-card'); return { s: b.scrollWidth, c: b.clientWidth }; });
+  ok(fit.s <= fit.c, `long addresses in the description, an item and a comment stay inside the dialog (${fit.s} ≤ ${fit.c})`);
+  await p.setViewport({ width: 1300, height: 900 });
+  await p.keyboard.press('Escape');
 
   } finally {
     await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), setup.boardId).catch(() => {});

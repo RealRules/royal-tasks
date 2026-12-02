@@ -185,8 +185,7 @@ class CardModal {
       item.setAttribute("aria-checked", String(has));
       item.querySelector(".menu-icon").textContent = has ? "☑" : "☐";
     });
-    const box = this.root.querySelector("#cm-labels");
-    if (box) box.hidden = !this.editable && labels.length === 0;
+    this.layoutSections();
   }
 
   /** The board's label set changed (the Labels dialog): redraw both. */
@@ -222,6 +221,8 @@ class CardModal {
       due.className = `input cm-due ${KanbanApp.dueClass(dueVal, done)}`;
     }
     this.refreshCover();
+    this.paintListName();
+    this.layoutSections();
     if (!this.descEditing && (card.description || "") !== this.shownDescription) {
       this.shownDescription = card.description || "";
       const view = this.root.querySelector("#cm-desc-view");
@@ -474,6 +475,71 @@ class CardModal {
     t.style.height = `${t.scrollHeight + (t.offsetHeight - t.clientHeight)}px`;
   }
 
+  /**
+   * The row of buttons under the title holds what the card does not use
+   * yet (Labels, People, Date, Checklist); each moves to a line of its own
+   * once used (its labels, its people, the date field, the checklists), and
+   * back when it is emptied. Attachments keep their own section further
+   * down, with its button, whether there are any or not. The button itself
+   * moves, menus and all; a menu that is open stays put until it closes.
+   */
+  layoutSections() {
+    const card = this.card;
+    const row = this.root.querySelector("#cm-actions");
+    if (!card || !row) return;
+    const q = (s) => this.root.querySelector(s);
+    const people = this.app.boardPeople(this.board);
+    const used = {
+      labels: this.app.cardLabels(card, this.board).length > 0,
+      people: (card.assignees || []).some((id) => people.get(id)),
+      date: !!q("#cm-due")?.value || !!this.dateOpen,
+      lists: (card.checklists || []).length > 0 || !!q("#cm-checklists .checklist-saving"),
+    };
+    // In this order along the row, each to its own line when used.
+    const place = (el, home, isUsed) => {
+      if (!el) return;
+      const panel = el.querySelector?.(".menu-panel");
+      if (panel && !panel.hidden) {
+        // Open: moving it would close it under the pointer. Later.
+        if (!panel.dataset.relayout) {
+          panel.dataset.relayout = "1";
+          new MutationObserver((_, obs) => {
+            if (!panel.hidden) return;
+            obs.disconnect();
+            delete panel.dataset.relayout;
+            this.layoutSections();
+          }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+        }
+        return;
+      }
+      (isUsed ? home : row).append(el);
+    };
+    place(q("#cm-labels-btn")?.closest(".menu"), q("#cm-labels"), used.labels);
+    place(q("#cm-people-btn")?.closest(".menu"), q("#cm-people"), used.people);
+    const dueBtn = q("#cm-due-btn");
+    if (dueBtn) { row.append(dueBtn); dueBtn.hidden = used.date; }
+    const add = q("#cm-add-list");
+    if (add) {
+      place(add, q("#cm-add-list-slot"), used.lists);
+      add.textContent = used.lists ? "+ Checklist" : "☑ Checklist";
+    }
+    const show = (sel, on) => { const el = q(sel); if (el) el.hidden = !on; };
+    show("#cm-labels", used.labels);
+    show("#cm-people", used.people);
+    show("#cm-due-row", used.date);
+    show("#cm-checklist-head", used.lists);
+    row.hidden = ![...row.children].some((c) => !c.hidden);
+  }
+
+  /** The first line of the card: the name of the list it is in. */
+  paintListName() {
+    const el = this.root.querySelector("#cm-listname");
+    const card = this.card;
+    if (!el || !card) return;
+    const list = (this.board?.lists || []).find((l) => l.id === card.listId);
+    el.textContent = (list?.title || "") + (card.archived ? " · archived" : "");
+  }
+
   static commentsSig(card) {
     return JSON.stringify((card.comments || []).map((m) => [m.id, m.text, m.editedAt || ""]));
   }
@@ -561,8 +627,7 @@ class CardModal {
       item.setAttribute("aria-checked", String(has));
       item.querySelector(".menu-icon").textContent = has ? "☑" : "☐";
     });
-    const box = this.root.querySelector("#cm-people");
-    if (box) box.hidden = !this.editable && mine.length === 0;
+    this.layoutSections();
   }
 
   /**
@@ -814,6 +879,7 @@ class CardModal {
     }
     this.board = board;
     this.cardId = cardId;
+    this.dateOpen = false;
     this.descEditing = false;
     this.linkTried = new Set(); // web-address items asked about (ensureItemLinks)
     this.render();
@@ -1523,6 +1589,7 @@ class CardModal {
   refreshChecklists(clearKid = null) {
     const card = this.card;
     if (!card) { this.close(); return; }
+    this.layoutSections();
     const box = this.root.querySelector("#cm-checklists");
     if (!box) { this.render(); return; }
     // Not while an item is being dragged (see dragItem); its end catches up.
@@ -1905,6 +1972,7 @@ class CardModal {
     this.shownAttachments = CardModal.attachmentsSig(card);
     box.innerHTML = this.attachmentsHtml(card);
     this.bindAttachmentList(card);
+    this.layoutSections();
   }
 
   render() {
@@ -1921,15 +1989,11 @@ class CardModal {
     <div class="modal-backdrop absolute inset-0" data-close></div>
     <div class="modal-card cm-card relative panel panel-strong w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto" tabindex="-1">
       <div class="cm-cover" id="cm-cover" hidden><img alt="" /></div>
-      <!-- One row, centred on each other: the tick, the title and the actions
-           line up whatever the fonts. It stays at the top while the card
-           scrolls, so ✕ is always at hand. -->
-      <div class="cm-head flex items-start gap-2">
-        <button class="card-check lg" id="cm-complete" role="checkbox" aria-checked="${done}"
-                title="${done ? "Mark incomplete" : "Mark complete"}" aria-label="${done ? "Mark incomplete" : "Mark complete"}" ${ro}>✓</button>
-        <textarea id="cm-title" class="input input-bare cm-title flex-1 min-w-0 font-bold text-lg" rows="1" aria-label="Card title" ${ro}>${this.esc(card.title)}</textarea>
-        <a class="card-link lg" id="cm-title-link" hidden target="_blank" rel="noopener noreferrer"
-           title="Open link" aria-label="Open link in a new tab">🌐</a>
+      <!-- The first line: the list the card is in, and the card's menu and
+           close. It stays at the top while the card scrolls, so ✕ is always
+           at hand. -->
+      <div class="cm-head flex items-center gap-2">
+        <span class="cm-listname flex-1 min-w-0" id="cm-listname" title="The list this card is in"></span>
         <div class="menu">
           <button class="btn btn-ghost btn-icon" id="cm-menu-btn" aria-haspopup="true" aria-expanded="false"
                   aria-controls="cm-menu" title="Card actions" aria-label="Card actions">⋯</button>
@@ -1963,6 +2027,19 @@ class CardModal {
         </div>
         <button class="btn btn-ghost btn-icon" data-close aria-label="Close">✕</button>
       </div>
+      <!-- The tick and the title, which wraps onto as many lines as it needs. -->
+      <div class="cm-titlerow flex items-start gap-2">
+        <button class="card-check lg" id="cm-complete" role="checkbox" aria-checked="${done}"
+                title="${done ? "Mark incomplete" : "Mark complete"}" aria-label="${done ? "Mark incomplete" : "Mark complete"}" ${ro}>✓</button>
+        <textarea id="cm-title" class="input input-bare cm-title flex-1 min-w-0 font-bold text-lg" rows="1" aria-label="Card title" ${ro}>${this.esc(card.title)}</textarea>
+        <a class="card-link lg" id="cm-title-link" hidden target="_blank" rel="noopener noreferrer"
+           title="Open link" aria-label="Open link in a new tab">🌐</a>
+      </div>
+      <!-- What the card does not use yet, as a row of buttons. Each moves to
+           a line of its own once it is used (layoutSections). -->
+      <div class="cm-actions" id="cm-actions">
+        ${this.editable ? `<button type="button" class="btn btn-ghost btn-sm" id="cm-due-btn" title="Set a finish date">📅 Date</button>` : ""}
+      </div>
       <div class="cm-labels" id="cm-labels">
         <div class="cm-label-chips" id="cm-label-chips"></div>
         ${this.editable ? `<div class="menu">
@@ -1979,6 +2056,22 @@ class CardModal {
           <div class="menu-panel menu-start" id="cm-people-menu" role="menu" hidden></div>
         </div>` : ""}
       </div>
+      <div class="cm-due-row" id="cm-due-row">
+        <label class="flex items-center gap-3">
+          <span class="micro">Finish date</span>
+          <input id="cm-due" type="date" class="input cm-due ${KanbanApp.dueClass(dueVal, done)}" value="${this.esc(dueVal)}" ${ro} />
+        </label>
+        ${this.editable ? `<button type="button" class="btn btn-ghost btn-sm" id="cm-due-clear" title="Remove finish date" aria-label="Remove finish date" ${dueVal ? "" : "hidden"}>✕</button>` : ""}
+      </div>
+      ${this.app.e2e?.isEncrypted(this.store.boards.find((b) => b.id === this.board?.id) || this.board) ? `
+      <div id="cm-calname" class="cm-calname mt-2" ${dueVal ? "" : "hidden"}>
+        <label class="flex items-center gap-3">
+          <span class="micro">Calendar name</span>
+          <input id="cm-calname-input" class="input flex-1" maxlength="120" placeholder="Deadline" autocomplete="off" />
+        </label>
+        <button type="button" class="btn btn-ghost btn-sm" id="cm-calname-copy" title="Use the card's title" aria-label="Use the card's title as the calendar name">⧉</button>
+        <p class="cal-note cm-calname-note">What this card is called in your calendar subscription. Not encrypted: the server can read it.</p>
+      </div>` : ""}
       <div class="micro mt-4">Description</div>
       <div id="cm-desc-view" class="panel richtext px-3 py-2.5 text-sm mt-1" style="min-height:60px;${this.editable ? "cursor:text;" : ""}" ${this.editable ? `title="Click to edit"` : ""}></div>
       <div id="cm-desc-editor-wrap" class="mt-1 hidden">
@@ -1995,26 +2088,9 @@ class CardModal {
         <div id="cm-desc-edit" class="textarea richtext" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Card description">${this.sanitizeHtml(this.descriptionHtml(card.description))}</div>
       </div>
 
-      <div class="flex items-center gap-3 mt-3">
-        <label class="flex items-center gap-3">
-          <span class="micro">Finish date</span>
-          <input id="cm-due" type="date" class="input cm-due ${KanbanApp.dueClass(dueVal, done)}" value="${this.esc(dueVal)}" ${ro} />
-        </label>
-        ${this.editable ? `<button type="button" class="btn btn-ghost btn-sm" id="cm-due-clear" title="Remove finish date" aria-label="Remove finish date" ${dueVal ? "" : "hidden"}>✕</button>` : ""}
-      </div>
-      ${this.app.e2e?.isEncrypted(this.store.boards.find((b) => b.id === this.board?.id) || this.board) ? `
-      <div id="cm-calname" class="cm-calname mt-2" ${dueVal ? "" : "hidden"}>
-        <label class="flex items-center gap-3">
-          <span class="micro">Calendar name</span>
-          <input id="cm-calname-input" class="input flex-1" maxlength="120" placeholder="Deadline" autocomplete="off" />
-        </label>
-        <button type="button" class="btn btn-ghost btn-sm" id="cm-calname-copy" title="Use the card's title" aria-label="Use the card's title as the calendar name">⧉</button>
-        <p class="cal-note cm-calname-note">What this card is called in your calendar subscription. Not encrypted: the server can read it.</p>
-      </div>` : ""}
-
-      <div class="flex items-center justify-between mt-4">
+      <div class="flex items-center justify-between mt-4" id="cm-checklist-head">
         <div class="micro" id="cm-checklist-counts">${this.countsText(card)}</div>
-        <button class="btn btn-ghost btn-sm" id="cm-add-list" ${ro}>+ Checklist</button>
+        <span class="cm-slot" id="cm-add-list-slot">${this.editable ? `<button class="btn btn-ghost btn-sm" id="cm-add-list">+ Checklist</button>` : ""}</span>
       </div>
       <div id="cm-checklists" class="flex flex-col gap-3 mt-2">${this.checklistsHtml(card)}</div>
 
@@ -2049,6 +2125,8 @@ class CardModal {
     this.linkifyTextNodes(this.root, ".rk-linkify");
     this.decorateItemLinks(this.root.querySelector("#cm-checklists"), card);
     this.bind(card);
+    this.paintListName();
+    this.layoutSections();
     if (hadFocus) this.reclaimFocus();
   }
 
@@ -2120,14 +2198,28 @@ class CardModal {
       // On an end-to-end board, a card with a date has a calendar name.
       const cal = q("#cm-calname");
       if (cal) cal.hidden = !inp.value;
+      this.layoutSections();
     };
     q("#cm-due")?.addEventListener("input", paintDue);
+    // "📅 Date" in the row of buttons: the date line opens with its field,
+    // and the browser's date picker where it has one. Left without a date,
+    // the line goes back into the button when the card is next opened (not
+    // on blur: a phone's picker takes the focus while it is open).
+    q("#cm-due-btn")?.addEventListener("click", () => {
+      this.dateOpen = true;
+      this.layoutSections();
+      const inp = q("#cm-due");
+      if (!inp) return;
+      inp.focus();
+      try { inp.showPicker?.(); } catch { /* not from this gesture, or no picker: the field is there */ }
+    });
     // Mobile date pickers have no way to empty the field ("Cancel" only
     // closes the picker), so the date is removed with its own button.
     q("#cm-due-clear")?.addEventListener("click", () => {
       const inp = q("#cm-due");
       if (!inp || !inp.value) return;
       inp.value = "";
+      this.dateOpen = false;
       paintDue();
       this.setDue(card.id, "", { now: true });
     });
@@ -2245,6 +2337,7 @@ class CardModal {
       spin.setAttribute("aria-hidden", "true");
       pending.append(spin, document.createTextNode("Adding checklist…"));
       q("#cm-checklists")?.append(pending);
+      this.layoutSections(); // the checklists' line, with its pending row
       pending.scrollIntoView({ block: "nearest", behavior: "smooth" });
       const boardId = this.board.id;
       try {
@@ -2256,6 +2349,7 @@ class CardModal {
       finally {
         pending.remove();
         btn.classList.remove("is-busy");
+        if (this.cardId === card.id) this.layoutSections();
       }
     });
     this.bindChecklists(card);
@@ -2408,13 +2502,22 @@ class CardModal {
     this.root.querySelectorAll("#cm-comments [data-del-comment]").forEach((b) => b.addEventListener("click", async () => {
       if (!(await this.app.confirmDialog("Delete this comment?", { okLabel: "Delete", danger: true }))) return;
       const boardId = this.board.id, cardId = this.cardId;
+      // While the server deletes it: the comment faint, with a spinner, and
+      // nothing on it to press again.
+      const row = b.closest("[data-comment]");
+      row?.classList.add("comment-deleting");
+      row?.setAttribute("aria-busy", "true");
       try {
         const d = await this.app.api.call("delete_comment", { boardId, cardId, commentId: b.dataset.delComment });
         this.store.updateBoardInPlace(d.board, true);
         this.store.noteWrite(d.version);
         this.app.refreshCardFace(boardId, cardId);
         this.refreshComments();
-      } catch (e) { this.app.toast(e.message, true); }
+      } catch (e) {
+        row?.classList.remove("comment-deleting");
+        row?.removeAttribute("aria-busy");
+        this.app.toast(e.message, true);
+      }
     }));
   }
 
