@@ -432,8 +432,8 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     max-height: 40vh;
     overflow-y: auto;
     line-height: 1.3;
-    padding-top: 6px;
-    padding-bottom: 6px;
+    padding-top: 3px;
+    padding-bottom: 9px;
     overflow-wrap: anywhere;
   }
   /* The title row lines up on the title's first line, however many it has. */
@@ -506,6 +506,8 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
 
   /* An item's text is edited by clicking it. */
   .check-item .check-text-edit { cursor: text; }
+  /* A field given its focus back after a redraw: no ring fading in. */
+  .focus-quiet, .focus-quiet + .done-btn { transition: none !important; animation: none !important; }
   /* An item's text may shrink below its longest word: a long address wraps
      inside the row rather than pushing the dialog wider than the screen. */
   .check-item > .flex-1 { min-width: 0; overflow-wrap: anywhere; }
@@ -831,7 +833,7 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   }
   /* What the card does not use yet, as a row of buttons (layoutSections). */
   .cm-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .cm-actions[hidden], .cm-due-row[hidden], #cm-checklist-head[hidden] { display: none; }
+  .cm-actions[hidden], .cm-due-row[hidden], #cm-checklist-head[hidden], #cm-attach-head[hidden] { display: none; }
   .cm-actions .btn { border: 1.5px solid var(--line); }
   .cm-due-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
   .cm-slot { display: contents; }
@@ -849,9 +851,12 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     border-top-color: var(--accent);
     animation: card-saving-spin .7s linear infinite;
   }
-  /* A card on its way to the server: faint, with a spinner on its right. */
-  .card.card-saving { opacity: .75; padding-right: 34px; }
-  .card.card-saving::after {
+  /* A card just added, on its way to the server: a little faint, no more
+     (a spinner on every new card was too much). */
+  .card.card-saving { opacity: .75; }
+  /* A card being moved to another board: faint, with a spinner on its right. */
+  .card.card-moving { opacity: .75; padding-right: 34px; }
+  .card.card-moving::after {
     content: "";
     position: absolute;
     top: 50%;
@@ -1157,6 +1162,15 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     cursor: grabbing;
   }
   .drag-layer.list { max-height: 70vh; }
+  /* A card in the hand stands out from those it passes over: a firm border
+     in the accent, a soft ring of it around, and a deeper shadow. */
+  .drag-layer:not(.list) {
+    border: 2px solid var(--accent);
+    box-shadow:
+      0 0 0 4px color-mix(in oklab, var(--accent) 30%, transparent),
+      0 18px 40px -8px rgb(15 20 27 / .5),
+      0 4px 10px rgb(15 20 27 / .2);
+  }
 
   .list.drop-target .list-body {
     background: color-mix(in oklab, var(--on-board) 10%, transparent);

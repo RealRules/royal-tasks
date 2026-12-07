@@ -171,8 +171,9 @@ const WATCH_LOGIN = () => {
       historyHidden: root.querySelector('#cm-history').hidden,
       emptyTexts: /No checklists yet|No attachments yet/.test(root.textContent),
       typeHint: /images, PDFs|max 12 MB/.test(root.textContent) || root.querySelector('#cm-file').hasAttribute('accept'),
-      uploadSameRow: Math.abs(att.getBoundingClientRect().top + att.getBoundingClientRect().height / 2
-        - (up.getBoundingClientRect().top + up.getBoundingClientRect().height / 2)) < 6,
+      // No files yet: Attach is a button in the row under the title, and
+      // the Attachments section (below the comments) is not shown.
+      uploadSameRow: !!root.querySelector('#cm-actions #cm-upload') && att.closest('[hidden]') !== null,
       uploadHeight: up.getBoundingClientRect().height,
       saveButton: !!root.querySelector('#cm-save') || /Save details/.test(root.textContent),
       tickLeft: root.querySelector('#cm-complete').getBoundingClientRect().left < title.left,
@@ -189,7 +190,7 @@ const WATCH_LOGIN = () => {
   ok(dlg.tickLeft, 'the dialog has the Mark complete tick at the left');
   ok(dlg.tickOffset < 2, `the tick and the title are aligned (${dlg.tickOffset.toFixed(1)}px apart)`);
   ok(!dlg.emptyTexts, 'no "No checklists yet" / "No attachments yet"');
-  ok(dlg.uploadSameRow, 'Attach files sits on the Attachments header line');
+  ok(dlg.uploadSameRow, 'a card without files: Attach is in the row of buttons, the Attachments section not shown');
   ok(dlg.uploadHeight < 36, `Attach files is less tall than a standard button (${dlg.uploadHeight}px)`);
   ok(!dlg.saveButton, 'no "Save details" button');
   ok(!dlg.typeHint, 'no attachment types listed or enforced by the picker');
@@ -661,7 +662,7 @@ const WATCH_LOGIN = () => {
     window.__moveSeen = { toast: false, faint: false };
     const look = () => {
       if ([...document.querySelectorAll('#toasts .toast-progress')].some((t) => /Moving the card/.test(t.textContent))) window.__moveSeen.toast = true;
-      if (document.querySelector(`#lists .card.card-saving[data-card-id="${cid}"]`)) window.__moveSeen.faint = true;
+      if (document.querySelector(`#lists .card.card-moving[data-card-id="${cid}"]`)) window.__moveSeen.faint = true;
     };
     new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
   }, otherId);
@@ -716,7 +717,7 @@ const WATCH_LOGIN = () => {
     const app = window.app, b = app.store.boards.find((x) => x.id === bid);
     const d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'Bare card' });
     app.store.updateBoardInPlace(d.board);
-    return { cid: d.card.id, list: b.lists[0].title };
+    return { cid: d.card.id, list: `${b.title}: ${b.lists[0].title}` };
   }, setup.boardId);
   await p.keyboard.press('Escape').catch(() => {});
   await sleep(300);
@@ -729,10 +730,10 @@ const WATCH_LOGIN = () => {
     order: ['#cm-listname', '#cm-title', '#cm-actions'].map((s) => Math.round(document.querySelector(s).getBoundingClientRect().top)),
     hidden: ['#cm-labels', '#cm-people', '#cm-due-row', '#cm-checklist-head'].map((s) => document.querySelector(s).hidden),
   }));
-  ok(head.list === bare.list, `the first line names the card's list (${head.list})`);
+  ok(head.list === bare.list, `the first line names the card's board and list (${head.list})`);
   ok(head.order[0] < head.order[1] && head.order[1] < head.order[2], 'list name, then tick and title, then the buttons');
-  ok(JSON.stringify(await rowOf()) === JSON.stringify(['Labels', 'People', 'Date', 'Checklist']) && head.hidden.every(Boolean),
-    'a bare card: Labels, People, Date and Checklist as buttons, none of their lines shown', JSON.stringify(await rowOf()));
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(['Labels', 'People', 'Date', 'Checklist', 'Attach']) && head.hidden.every(Boolean),
+    'a bare card: Labels, People, Date, Checklist and Attach as buttons, none of their lines shown', JSON.stringify(await rowOf()));
   // Date: its line opens, its button goes.
   await p.click('#cm-due-btn');
   ok(await p.evaluate(() => !document.getElementById('cm-due-row').hidden && document.getElementById('cm-due-btn').hidden),
@@ -759,9 +760,20 @@ const WATCH_LOGIN = () => {
   ok(await p.evaluate(() => !document.getElementById('cm-checklist-head').hidden && !!document.querySelector('#cm-add-list-slot #cm-add-list')
     && /\+ Checklist/.test(document.getElementById('cm-add-list').textContent)),
   'a checklist added: the checklists get their header, with "+ Checklist" on it');
-  ok(JSON.stringify(await rowOf()) === JSON.stringify(['People']), `what is left in the row: ${JSON.stringify(await rowOf())}`);
-  ok(await p.evaluate(() => !!document.getElementById('cm-upload') && !document.querySelector('#cm-actions #cm-upload')),
-    'Attach files stays in the Attachments section');
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(['People', 'Attach']), `what is left in the row: ${JSON.stringify(await rowOf())}`);
+  // A file: Attach moves to the Attachments section, which sits below the comments.
+  await p.evaluate(async (bid, cid) => {
+    await window.app.uploadAttachments(bid, cid, [new File(['notes'], 'notes.txt', { type: 'text/plain' })]);
+    window.app.modal.refreshAttachments();
+  }, setup.boardId, bare.cid);
+  await sleep(300);
+  const att = await p.evaluate(() => ({
+    head: !document.getElementById('cm-attach-head').hidden,
+    btn: !!document.querySelector('#cm-upload-slot #cm-upload') && /Attach files/.test(document.getElementById('cm-upload').textContent),
+    below: document.getElementById('cm-attach-head').getBoundingClientRect().top > document.getElementById('cm-comment').getBoundingClientRect().bottom,
+  }));
+  ok(att.head && att.btn && att.below, 'a file attached: the Attachments section shows below the comments, with "Attach files"', JSON.stringify(att));
+  ok(JSON.stringify(await rowOf()) === JSON.stringify(['People']), `and the row holds only what is unused: ${JSON.stringify(await rowOf())}`);
 
   // A comment being deleted is faint with a spinner until it is gone.
   await p.evaluate((bid, cid) => window.app.api.call('add_comment', { boardId: bid, cardId: cid, text: 'Short lived' })
@@ -797,6 +809,43 @@ const WATCH_LOGIN = () => {
   ok(fit.s <= fit.c, `long addresses in the description, an item and a comment stay inside the dialog (${fit.s} ≤ ${fit.c})`);
   await p.setViewport({ width: 1300, height: 900 });
   await p.keyboard.press('Escape');
+  await sleep(300);
+
+  console.log('A deleted card stays gone');
+  // A poll sent just before the delete, answered just after it, carries the
+  // board with the card still on it: it must not bring the card back.
+  const late = await p.evaluate(async (bid, cid) => {
+    const app = window.app, store = app.store;
+    const stale = JSON.parse(JSON.stringify(store.boards.find((b) => b.id === bid)));
+    const sel = `#lists .card[data-card-id="${cid}"]`;
+    const del = app.deleteCard(bid, cid);
+    store.setBoards(store.boards.map((b) => (b.id === bid ? JSON.parse(JSON.stringify(stale)) : b)), store.version);
+    await new Promise((r) => requestAnimationFrame(r));
+    const during = !!document.querySelector(sel);
+    await del;
+    await new Promise((r) => requestAnimationFrame(r));
+    return { during, after: !!document.querySelector(sel), inStore: store.boards.find((b) => b.id === bid).cards.some((c) => c.id === cid) };
+  }, setup.boardId, bare.cid);
+  ok(!late.during && !late.after && !late.inStore, 'a late poll does not show a deleted card again', JSON.stringify(late));
+
+  // A new card is faint while it saves, without a spinner; a dragged card
+  // has a clear outline.
+  const looks = await p.evaluate(() => {
+    const a = document.createElement('div');
+    a.className = 'card card-saving';
+    const b = document.createElement('div');
+    b.className = 'card drag-layer';
+    document.getElementById('lists').append(a, b);
+    const r = {
+      spinner: getComputedStyle(a, '::after').content,
+      ring: getComputedStyle(b).boxShadow,
+      border: getComputedStyle(b).borderTopWidth,
+    };
+    a.remove(); b.remove();
+    return r;
+  });
+  ok(looks.spinner === 'none' || looks.spinner === 'normal', `no spinner on a card being made (${looks.spinner})`);
+  ok(/0px 0px 0px 4px/.test(looks.ring) && looks.border === '2px', 'a dragged card has a 2px accent border and a ring around it', JSON.stringify(looks));
 
   } finally {
     await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), setup.boardId).catch(() => {});

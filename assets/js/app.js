@@ -1826,22 +1826,32 @@ class KanbanApp {
     }
   }
   async moveCard(boardId, cardId, toListId, toIndex) {
+    // Until the server answers, a poll does not put the card back where it was.
+    const release = this.store.hold(boardId);
     try {
       const d = await this.api.call("move_card", { boardId, cardId, toListId, toIndex });
+      release();
       // Silent: the card node was already moved optimistically — no re-render, no flash.
       this.store.updateBoardInPlace(d.board, true);
       this.store.noteWrite(d.version);
     } catch (e) {
+      release();
       this.toast(e.message, true);
       // Roll back to server state.
-      try { await this.store.refresh(); } catch { /* offline — stays as-is until next poll */ }
+      try { await this.store.refresh(); } catch { this.store.version = 0; /* offline: the next poll fetches all */ }
     }
   }
   async moveList(boardId, listId, toIndex) {
+    const release = this.store.hold(boardId);
     try {
       const d = await this.api.call("move_list", { boardId, listId, toIndex });
+      release();
       this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
-    } catch (e) { this.toast(e.message, true); }
+    } catch (e) {
+      release();
+      this.store.version = 0;
+      this.toast(e.message, true);
+    }
   }
 
   // ---------- share ----------
@@ -3896,13 +3906,20 @@ class KanbanApp {
     this.syncBoard();
     archive();
     this.toast("Card deleted.");
+    // Until the server answers, a poll does not bring the card back (Store.hold).
+    const release = this.store.hold(boardId);
     try {
       const d = await this.api.call("delete_card", { boardId, cardId });
+      release();
       this.store.updateBoardInPlace(d.board, true);
       this.store.noteWrite(d.version);
       this.syncBoard();
       archive();
     } catch (e) {
+      release();
+      // A poll held back meanwhile may have carried others' changes: the
+      // next one fetches everything again.
+      this.store.version = 0;
       const now = this.store.boards.find((b) => b.id === boardId);
       if (now && !now.cards.some((c) => c.id === cardId)) {
         now.cards.splice(Math.min(at, now.cards.length), 0, card);

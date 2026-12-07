@@ -14,7 +14,29 @@ class Store {
     this.lastPollOk = true;
     /** Boards a poll must not replace for now (see setBoards). */
     this.heldBoards = new Set();
+    /** boardId => how many changes shown on screen are still on their way (hold). */
+    this.holds = new Map();
   }
+
+  /**
+   * A change already shown on screen (a card deleted or moved, a list
+   * moved) is on its way to the server: until its answer, a poll must not
+   * replace the board, or it brings back the board from before the change
+   * (a poll sent just before it, answered just after) and the deleted card
+   * shows again for a moment. The answer carries the board with the change
+   * and everything else up to then. Returns the release; call it once.
+   */
+  hold(boardId) {
+    this.holds.set(boardId, (this.holds.get(boardId) || 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const n = (this.holds.get(boardId) || 1) - 1;
+      if (n > 0) this.holds.set(boardId, n); else this.holds.delete(boardId);
+    };
+  }
+
   subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   emit(change = {}) { this.listeners.forEach((fn) => { try { fn(change); } catch (e) { console.error(e); } }); }
 
@@ -32,7 +54,7 @@ class Store {
       // Held: changes made on screen are still on their way to the server
       // (heldBoards, set by the card dialog). A poll cannot know of them;
       // the replies to those changes bring the board up to date instead.
-      if (k && this.heldBoards.has(b.id)) return k;
+      if (k && (this.heldBoards.has(b.id) || this.holds.get(b.id) > 0)) return k;
       return k && typeof k.version === "number" && typeof b.version === "number" && k.version > b.version ? k : b;
     });
     if (version) this.version = version;

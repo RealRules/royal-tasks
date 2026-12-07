@@ -372,7 +372,7 @@ class CardModal {
     // until it goes. A failure puts the card back as it was.
     const progress = this.app.progressToast("Moving the card…");
     const cardEl = () => document.querySelector(`#lists .card[data-card-id="${CSS.escape(cardId)}"]`);
-    cardEl()?.classList.add("card-saving");
+    cardEl()?.classList.add("card-moving");
     const steps = byBrowser ? 2 + (card.attachments || []).length : 1;
     try {
       progress.update(byBrowser ? (enc(target) ? "Encrypting and copying the card…" : "Copying the card…") : "Moving the card…", 0.1 / steps);
@@ -380,7 +380,7 @@ class CardModal {
       if (d.target) this.store.updateBoardInPlace(d.target, true);
       if (d.finish) {
         this.store.updateBoardInPlace(d.board, true); // the original stays until its files are across
-        cardEl()?.classList.add("card-saving");
+        cardEl()?.classList.add("card-moving");
         await this.finishMove(from.id, card, choice.boardId, d.card?.id, (text, part) => progress.update(text, part / steps));
       } else if (d.board) {
         this.store.updateBoardInPlace(d.board);
@@ -391,7 +391,7 @@ class CardModal {
         action: "Open board", onAction: () => this.store.selectBoard(choice.boardId),
       });
     } catch (e) {
-      cardEl()?.classList.remove("card-saving");
+      cardEl()?.classList.remove("card-moving");
       progress.fail(e.message);
     }
   }
@@ -468,6 +468,19 @@ class CardModal {
     return out;
   }
 
+  /**
+   * Give a field that was just drawn again (the checklists are rebuilt when
+   * an item is added, and again when the server has it) back the focus it
+   * had, without its focus ring fading in: that replayed on every save and
+   * read as a flash of the box.
+   */
+  static focusQuietly(el) {
+    if (!el) return;
+    el.classList.add("focus-quiet");
+    try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove("focus-quiet")));
+  }
+
   /** Grow the title box to fit its text, so a long title shows whole. */
   static fitTitle(t) {
     if (!t || t.tagName !== "TEXTAREA") return;
@@ -477,10 +490,10 @@ class CardModal {
 
   /**
    * The row of buttons under the title holds what the card does not use
-   * yet (Labels, People, Date, Checklist); each moves to a line of its own
-   * once used (its labels, its people, the date field, the checklists), and
-   * back when it is emptied. Attachments keep their own section further
-   * down, with its button, whether there are any or not. The button itself
+   * yet (Labels, People, Date, Checklist, Attach); each moves to a line of
+   * its own once used (its labels, its people, the date field, the
+   * checklists, the files below the comments), and back when it is
+   * emptied. The button itself
    * moves, menus and all; a menu that is open stays put until it closes.
    */
   layoutSections() {
@@ -494,6 +507,7 @@ class CardModal {
       people: (card.assignees || []).some((id) => people.get(id)),
       date: !!q("#cm-due")?.value || !!this.dateOpen,
       lists: (card.checklists || []).length > 0 || !!q("#cm-checklists .checklist-saving"),
+      files: (card.attachments || []).length > 0,
     };
     // In this order along the row, each to its own line when used.
     const place = (el, home, isUsed) => {
@@ -523,21 +537,29 @@ class CardModal {
       place(add, q("#cm-add-list-slot"), used.lists);
       add.textContent = used.lists ? "+ Checklist" : "☑ Checklist";
     }
+    const up = q("#cm-upload");
+    if (up) {
+      place(up, q("#cm-upload-slot"), used.files);
+      up.lastChild.textContent = used.files ? " Attach files" : " Attach";
+    }
     const show = (sel, on) => { const el = q(sel); if (el) el.hidden = !on; };
     show("#cm-labels", used.labels);
     show("#cm-people", used.people);
     show("#cm-due-row", used.date);
     show("#cm-checklist-head", used.lists);
+    show("#cm-attach-head", used.files);
     row.hidden = ![...row.children].some((c) => !c.hidden);
   }
 
-  /** The first line of the card: the name of the list it is in. */
+  /** The card's first line: where it is, "Board: List". */
   paintListName() {
     const el = this.root.querySelector("#cm-listname");
     const card = this.card;
     if (!el || !card) return;
     const list = (this.board?.lists || []).find((l) => l.id === card.listId);
-    el.textContent = (list?.title || "") + (card.archived ? " · archived" : "");
+    const where = [this.board?.title, list?.title].filter(Boolean).join(": ");
+    el.textContent = where + (card.archived ? " · archived" : "");
+    el.title = where;
   }
 
   static commentsSig(card) {
@@ -1616,14 +1638,14 @@ class CardModal {
     this.bindChecklists(card);
     if (clearKid) {
       const fi = box.querySelector(`#new-item-${CSS.escape(clearKid)}`);
-      if (fi) { fi.value = ""; fi.focus(); }
+      if (fi) { fi.value = ""; CardModal.focusQuietly(fi); }
     } else if (caret) {
       const sel = caret.item
         ? box.querySelector(`[data-new-item="${CSS.escape(caret.item)}"]`)
         : box.querySelector(`[data-checklist-title="${CSS.escape(caret.title)}"]`);
       if (sel) {
         sel.value = caret.value;
-        try { sel.focus({ preventScroll: true }); } catch { sel.focus(); }
+        CardModal.focusQuietly(sel);
         try { sel.setSelectionRange(caret.s, caret.e); } catch {}
       }
     }
@@ -1989,11 +2011,11 @@ class CardModal {
     <div class="modal-backdrop absolute inset-0" data-close></div>
     <div class="modal-card cm-card relative panel panel-strong w-full max-w-2xl mx-4 max-h-[90vh] overflow-y-auto" tabindex="-1">
       <div class="cm-cover" id="cm-cover" hidden><img alt="" /></div>
-      <!-- The first line: the list the card is in, and the card's menu and
+      <!-- The first line: where the card is (Board: List), and its menu and
            close. It stays at the top while the card scrolls, so ✕ is always
            at hand. -->
       <div class="cm-head flex items-center gap-2">
-        <span class="cm-listname flex-1 min-w-0" id="cm-listname" title="The list this card is in"></span>
+        <span class="cm-listname flex-1 min-w-0" id="cm-listname"></span>
         <div class="menu">
           <button class="btn btn-ghost btn-icon" id="cm-menu-btn" aria-haspopup="true" aria-expanded="false"
                   aria-controls="cm-menu" title="Card actions" aria-label="Card actions">⋯</button>
@@ -2094,18 +2116,18 @@ class CardModal {
       </div>
       <div id="cm-checklists" class="flex flex-col gap-3 mt-2">${this.checklistsHtml(card)}</div>
 
-      <div class="flex items-center justify-between mt-3">
-        <div class="micro">Attachments</div>
-        ${this.editable ? `<input type="file" id="cm-file" class="hidden" multiple />
-          <button class="btn btn-sm" id="cm-upload"><span aria-hidden="true">📎</span> Attach files</button>` : ""}
-      </div>
-      <div id="cm-attachments" class="flex flex-col gap-2 mt-1">${this.attachmentsHtml(card)}</div>
-
       <div class="micro mt-4">Comments</div>
       <div id="cm-comments" class="flex flex-col gap-2 mt-1">${this.commentsHtml(card)}</div>
       <div class="flex items-end gap-2 mt-2">
         <textarea class="input cm-comment-input flex-1" id="cm-comment" rows="1" placeholder="Write a comment… (Enter posts)" title="Enter posts the comment; Shift+Enter starts a new line"></textarea>
       </div>
+
+      <div class="flex items-center justify-between mt-4" id="cm-attach-head">
+        <div class="micro">Attachments</div>
+        <span class="cm-slot" id="cm-upload-slot">${this.editable ? `<input type="file" id="cm-file" class="hidden" multiple />
+          <button class="btn btn-ghost btn-sm" id="cm-upload"><span aria-hidden="true">📎</span> Attach files</button>` : ""}</span>
+      </div>
+      <div id="cm-attachments" class="flex flex-col gap-2 mt-1">${this.attachmentsHtml(card)}</div>
 
       <div id="cm-history" ${history ? "" : "hidden"}>
       <div class="micro mt-5">Activity history</div>
