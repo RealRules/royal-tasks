@@ -64,7 +64,7 @@ Do not copy:
 | --- | --- |
 | `config.php` | holds **this** machine's database connection and master key. The installer writes the server's own. |
 | `node_modules/`, `styles/`, `scripts/`, `package.json`, `package-lock.json` | build tooling, not used at runtime |
-| `README.md`, `Agents.md`, `CREDITS.md`, `SECURITY.md`, `docs/`, `tests/`, `.gitignore`, `.gitattributes`, `start.bat`, `copyinstall.bat`, `configs3.example.php`, `backups3.php` | documentation and development only (`backups3.php` belongs outside the web root, see below) |
+| `README.md`, `Agents.md`, `CREDITS.md`, `SECURITY.md`, `docs/`, `tests/`, `.gitignore`, `.gitattributes`, `start.bat`, `copyinstall.bat`, `configs3.example.php`, `backups3.php` | documentation and development only (`backups3.php` belongs outside the web root: it comes in a release as `royal-tasks-backup-<version>.zip`, see [Backups to S3](#backups-to-s3)) |
 | `deploy/` | example server configuration, for you to read, not to serve |
 
 PowerShell (Windows, to a server share or a local folder):
@@ -252,7 +252,10 @@ php backups3.php restore            # the latest; or restore royal-tasks-2026092
 php backups3.php delete NAME        # delete a database backup; delete --all empties the prefix
 ```
 
-Copy `backups3.php` **outside the web root**. Next to it, copy
+Every release has it as a zip of its own, `royal-tasks-backup-<version>.zip`
+(the script, the settings template and a short read-me), apart from the app's
+zip so that unzipping the app never puts it in the web root. Unzip it, or copy
+`backups3.php` from a clone, **outside the web root**. Next to it, copy
 `configs3.example.php` to `configs3.php` and fill it in: `app_root` is the
 installation's folder, then the S3 endpoint, region, bucket and keys. The
 example has settings for Hetzner Object Storage and AWS S3, with a minimal IAM
