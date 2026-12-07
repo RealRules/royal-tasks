@@ -356,6 +356,7 @@ final class S3
             $resp = curl_exec($ch);
             $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             $err = curl_error($ch);
+            $errno = curl_errno($ch);
             if ($fp) {
                 fclose($fp);
             }
@@ -367,7 +368,16 @@ final class S3
                 }
             }
 
+            $what = $method . ' ' . ($key !== '' ? $key : '(the bucket)');
             if ($resp === false) {
+                // Some failures are not a busy or unreachable service and
+                // will not go away by trying again: stop at once and say what
+                // to do. (Retried six times, an unverifiable certificate took
+                // a minute to report, as "S3 is busy".)
+                $fatal = self::fatalCurlError($errno, $err);
+                if ($fatal !== null) {
+                    throw new RuntimeException("S3 $what: $fatal");
+                }
                 $last = "connection failed: $err";
             } elseif ($status >= 500 || $status === 429) {
                 // 500/503/SlowDown: the service is busy, not refusing. S3
@@ -380,12 +390,32 @@ final class S3
                 // 2, 4, 8, 16, 32 s (capped at a minute) plus a little
                 // jitter, or what the server asked for.
                 $wait = $retryAfter !== null ? min(120, max(1, $retryAfter)) : min(60, 2 ** $attempt);
-                bs_log("S3 is busy ($last). Trying $method $key again in {$wait}s (attempt "
+                bs_log(($resp === false ? 'S3 could not be reached' : 'S3 is busy') . " ($last). Trying $what again in {$wait}s (attempt "
                     . ($attempt + 1) . " of $tries).");
                 usleep($wait * 1000000 + random_int(0, 1000000));
             }
         }
-        throw new RuntimeException("S3 $method $key: $last (tried $tries times)");
+        throw new RuntimeException("S3 $what: $last (tried $tries times)");
+    }
+
+    /**
+     * A cURL failure that trying again will not mend, as the message to stop
+     * with; null for one worth retrying (no route, a timeout, a dropped
+     * connection, a name that does not resolve just now).
+     */
+    private static function fatalCurlError(int $errno, string $err): ?string
+    {
+        return match ($errno) {
+            // 60: the peer's certificate does not verify (51 in older cURL).
+            51, 60 => "the server's HTTPS certificate could not be verified ($err). If the endpoint is right, "
+                . 'this PHP has no list of trusted certificate authorities: set curl.cainfo in php.ini to a CA bundle '
+                . '(for example cacert.pem from curl.se). Verification stays on; it is not something to switch off.',
+            // 77: the CA bundle named in php.ini cannot be read; 58: a client certificate problem.
+            58, 77 => "the certificate settings cannot be used ($err). Check curl.cainfo / openssl.cafile in php.ini.",
+            // 1: protocol not supported; 3: malformed address.
+            1, 3 => "the endpoint address is not usable ($err). Check 'endpoint' in configs3.php.",
+            default => null,
+        };
     }
 
     private static function errorText(string $xml): string
