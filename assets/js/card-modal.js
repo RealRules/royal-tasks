@@ -91,13 +91,35 @@ class CardModal {
   async saveFields(cardId, fields) {
     const boardId = this.board?.id;
     if (!boardId || !this.editable) return;
+    // Optimistic: the card on the board shows the new title (and the
+    // description's badge) at once; the server confirms, a failure puts the
+    // old text back.
+    const local = this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId);
+    const before = {};
+    if (local) {
+      for (const k of ["title", "description"]) {
+        if (k in fields) { before[k] = local[k]; local[k] = fields[k]; }
+      }
+      this.app.refreshCardFace(boardId, cardId);
+    }
+    // A poll answered meanwhile must not bring the old title back (Store.hold).
+    const release = this.store.hold(boardId);
     try {
       const d = await this.app.api.call("update_card", { boardId, cardId, ...fields });
+      release();
       this.store.updateBoardInPlace(d.board, true);
       this.store.noteWrite(d.version);
       this.app.refreshCardFace(boardId, cardId);
       if (fields.title || fields.description) this.app.maybeFetchCover(boardId, cardId);
     } catch (e) {
+      release();
+      this.store.version = 0; // a poll held back meanwhile: the next one fetches all
+      const now = this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId);
+      if (now && !e.conflict) {
+        for (const [k, v] of Object.entries(before)) if (now[k] === fields[k]) now[k] = v;
+        this.app.refreshCardFace(boardId, cardId);
+        if (this.cardId === cardId) this.syncFromBoard();
+      }
       this.app.toast(e.message, true);
     }
   }

@@ -30,7 +30,7 @@ declare(strict_types=1);
 final class MysqlSchema
 {
     /** Bump when the DDL changes; `rk_meta.schema_version` records what is applied. */
-    public const VERSION = 16;
+    public const VERSION = 17;
 
     public const DEFAULT_PREFIX = 'rk_';
 
@@ -436,6 +436,23 @@ final class MysqlSchema
                 KEY idx_link_kind (kind, expires_at),
                 KEY idx_link_user (user_id),
                 CONSTRAINT fk_link_user FOREIGN KEY (user_id)
+                    REFERENCES {$p}users (id) ON DELETE CASCADE
+            ) {$t}",
+
+            /* v17: the writes a user's browser has sent, by the one-off id it
+               gives each (op_id), so a write sent again (the connection
+               dropped before the answer, or it waited offline) is done once.
+               result names what it made (card:<id>, board:<id>); done_at is
+               NULL while it runs. Kept two days. */
+            "CREATE TABLE IF NOT EXISTS {$p}op_log (
+                user_id     {$id} NOT NULL,
+                op_id       CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                result      VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin NULL,
+                created_at  DATETIME(3) NOT NULL,
+                done_at     DATETIME(3) NULL,
+                PRIMARY KEY (user_id, op_id),
+                KEY idx_op_created (created_at),
+                CONSTRAINT fk_op_user FOREIGN KEY (user_id)
                     REFERENCES {$p}users (id) ON DELETE CASCADE
             ) {$t}",
 

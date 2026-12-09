@@ -1623,4 +1623,17 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
 @layer utilities {
   .scrollbar-none { scrollbar-width: none; }
   .scrollbar-none::-webkit-scrollbar { display: none; }
+
+  /* Dialogs fill the part of the screen one can see (Viewport.publish):
+     on iOS the keyboard covers the bottom of the page without making it
+     shorter, and the end of a long card could not be scrolled into view.
+     Here, after Tailwind's inset-0 and max-h, so these win. */
+  [id$="-modal"] {
+    top: var(--vv-top, 0px);
+    bottom: auto;
+    height: var(--vv-height, 100%);
+  }
+  [id$="-modal"] > .modal-card {
+    max-height: min(90vh, calc(var(--vv-height, 100vh) - 48px));
+  }
 }

@@ -330,6 +330,31 @@ let emergencyCleanup = null;
   ok(!di.ok && di._status === 403, `a viewer cannot delete items (${di._status})`);
   await B.post('delete_board', { boardId: bobsBoard.board.id });
 
+  console.log('A write sent again is done once (op log)');
+  const hex = () => [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  ok((await A.get('me')).opLog === true, 'the server says it does a write sent again only once');
+  const op1 = hex();
+  const once1 = await A.post('create_card', { boardId: bid, listId: L1, title: 'Once only', opId: op1 });
+  const once2 = await A.post('create_card', { boardId: bid, listId: L1, title: 'Once only', opId: op1 });
+  ok(once1.ok && once2.ok && once2.replayed === true && once2.card?.id === once1.card.id,
+    'the same create sent twice: the second answer names the first card', JSON.stringify({ r: once2.replayed, a: once1.card?.id, b: once2.card?.id }));
+  ok(once2.board.cards.filter((c) => c.title === 'Once only').length === 1, 'and the board has the card once');
+  const op2 = hex();
+  await A.post('add_comment', { boardId: bid, cardId: cA, text: 'Said once', opId: op2 });
+  const again = await A.post('add_comment', { boardId: bid, cardId: cA, text: 'Said once', opId: op2 });
+  ok(again.ok && card(again.board, cA).comments.filter((m) => m.text === 'Said once').length === 1, 'a comment sent twice is posted once');
+  // Ids are per user: someone else's write with the same id is their own.
+  const bobs2 = await B.post('add_comment', { boardId: bid, cardId: cA, text: 'Bob, same id', opId: op2 });
+  ok(bobs2.ok && !bobs2.replayed && card(bobs2.board, cA).comments.some((m) => m.text === 'Bob, same id'),
+    "another user's write with the same id is done (ids are per user)");
+  // A write that failed is forgotten: sent again, it is done.
+  const op3 = hex();
+  const opBad = await A.post('create_card', { boardId: bid, listId: 'l_nosuchlist', title: 'Failed first', opId: op3 });
+  const good = await A.post('create_card', { boardId: bid, listId: L1, title: 'Failed first', opId: op3 });
+  ok(!opBad.ok && good.ok && !good.replayed && good.card?.title === 'Failed first', 'a write that failed is done when sent again');
+  // Cleanup of what this section made.
+  for (const id of [once1.card?.id, good.card?.id].filter(Boolean)) await A.post('delete_card', { boardId: bid, cardId: id });
+
   r = await A.post('unshare_board', { boardId: bid, userId: ids[bob] });
   ok(r.ok && !(await B.get('list_boards')).boards?.some((b) => b.id === bid), 'unshare removes access');
 

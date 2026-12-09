@@ -672,6 +672,64 @@ final class MysqlStorage implements StorageInterface
     }
 
     // -----------------------------------------------------------------
+    // Writes done once (v17): a write sent again is not done again
+    // -----------------------------------------------------------------
+
+    public function hasOpLog(): bool
+    {
+        return $this->schemaVersion() >= 17;
+    }
+
+    /**
+     * Note that this user's browser is sending write $opId. 'new': go ahead
+     * (and call finishOp or releaseOp after). 'running': the same write is
+     * being done by another request just now. ['done', result]: it was done
+     * before; result is what it made (card:<id>, board:<id>) or null.
+     *
+     * @return 'new'|'running'|array{0:'done',1:?string}
+     */
+    public function claimOp(string $userId, string $opId): string|array
+    {
+        if (random_int(1, 50) === 1) {
+            // Now and then, forget what is over two days old.
+            $this->run("DELETE FROM {$this->p}op_log WHERE created_at < ? LIMIT 1000",
+                [gmdate(self::DB_TIME, time() - 2 * 86400)]);
+        }
+        $n = $this->run("INSERT IGNORE INTO {$this->p}op_log (user_id, op_id, created_at) VALUES (?, ?, ?)",
+            [$userId, $opId, self::toDbTime(Helpers::now())]);
+        if ($n === 1) {
+            return 'new';
+        }
+        $r = $this->row("SELECT result, created_at, done_at FROM {$this->p}op_log WHERE user_id = ? AND op_id = ?", [$userId, $opId]);
+        if (!$r) {
+            return 'new'; // pruned in between: as good as new
+        }
+        if ($r['done_at'] === null) {
+            // Still running, unless the request that took it died without
+            // answering (a PHP fatal error): after two minutes this one takes
+            // it over, one request only (the guarded UPDATE).
+            $stale = gmdate(self::DB_TIME, time() - 120);
+            $took = $this->run("UPDATE {$this->p}op_log SET created_at = ? WHERE user_id = ? AND op_id = ? AND done_at IS NULL AND created_at < ?",
+                [self::toDbTime(Helpers::now()), $userId, $opId, $stale]);
+            return $took === 1 ? 'new' : 'running';
+        }
+        return ['done', $r['result'] === null ? null : (string)$r['result']];
+    }
+
+    /** The write is done; $result names what it made, if anything. */
+    public function finishOp(string $userId, string $opId, ?string $result): void
+    {
+        $this->run("UPDATE {$this->p}op_log SET done_at = ?, result = ? WHERE user_id = ? AND op_id = ?",
+            [self::toDbTime(Helpers::now()), $result, $userId, $opId]);
+    }
+
+    /** The write failed: forget it, so sending it again can do it. */
+    public function releaseOp(string $userId, string $opId): void
+    {
+        $this->run("DELETE FROM {$this->p}op_log WHERE user_id = ? AND op_id = ? AND done_at IS NULL", [$userId, $opId]);
+    }
+
+    // -----------------------------------------------------------------
     // Calendar subscription (v13)
     // -----------------------------------------------------------------
 

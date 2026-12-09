@@ -134,7 +134,15 @@ const ok = (cond, name, extra = '') => {
   d = await dialog();
   ok(!d.claimDisabled && d.lists.join() === 'Alpha,Beta,Gamma', `unlocks in the dialog (${d.lists.join()})`);
   await p.click('#inbox-claim');
-  await p.waitForFunction(() => document.getElementById('inbox-modal').classList.contains('hidden'), { timeout: 15000 });
+  // The dialog closes at once, and the card is on the board straight away
+  // (faint while it saves); the rest goes on behind.
+  const atOnce = await p.evaluate(() => ({
+    closed: document.getElementById('inbox-modal').classList.contains('hidden'),
+    shown: [...document.querySelectorAll('#lists .card')].some((c) => /Password share/.test(c.textContent)),
+  }));
+  ok(atOnce.closed && atOnce.shown, 'the share dialog closes at once, with the new card already on the board', JSON.stringify(atOnce));
+  await p.waitForFunction((bid) => window.app.store.boards.find((x) => x.id === bid).cards
+    .some((c) => c.title === 'Password share' && c.description === 'shared text' && c.attachments.length), { timeout: 20000 }, ids[0]).catch(() => {});
   const card = await p.evaluate((bid) => {
     const b = window.app.store.boards.find((x) => x.id === bid);
     return b.cards.find((c) => c.title === 'Password share');
@@ -217,6 +225,10 @@ const ok = (cond, name, extra = '') => {
   ok(btnText.text === 'Add to card' && !btnText.disabled && btnText.title, 'the share dialog offers "Add to an existing card"');
   await p.click('#inbox-claim');
   await p.waitForFunction(() => document.getElementById('inbox-modal').classList.contains('hidden'), { timeout: 15000 });
+  await p.waitForFunction((bid, cid) => {
+    const c = window.app.store.boards.find((b) => b.id === bid).cards.find((x) => x.id === cid);
+    return c.attachments.some((a) => a.name === 'notes-from-share.txt') && c.comments.some((m) => m.text === 'shared text');
+  }, { timeout: 20000 }, ids[0], card.id).catch(() => {});
   const intoCard = await p.evaluate(async (bid, cid) => {
     const c = window.app.store.boards.find((b) => b.id === bid).cards.find((x) => x.id === cid);
     const raw = await fetch('api/index.php?action=list_boards').then((r) => r.json());
@@ -304,6 +316,8 @@ const ok = (cond, name, extra = '') => {
   await pick(plainId);
   await p.click('#inbox-claim');
   await p.waitForFunction(() => document.getElementById('inbox-modal').classList.contains('hidden'), { timeout: 15000 });
+  await p.waitForFunction((bid) => window.app.store.boards.find((b) => b.id === bid).cards
+    .some((c) => c.title === 'Plain share' && c.attachments.length && /shared text/.test(c.description)), { timeout: 20000 }, plainId).catch(() => {});
   const plainCard = await p.evaluate(async (bid) => {
     const raw = await fetch('api/index.php?action=list_boards').then((r) => r.json());
     const c = raw.boards.find((b) => b.id === bid).cards.find((x) => x.title === 'Plain share');

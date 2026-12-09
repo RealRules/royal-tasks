@@ -53,10 +53,29 @@ class Viewport {
     if (se.scrollTop || se.scrollLeft) window.scrollTo(0, 0);
   }
 
+  /**
+   * The visible area as CSS variables, --vv-top and --vv-height, which the
+   * dialogs are placed and sized by. On iOS the keyboard covers the bottom
+   * of a full-height dialog, and its end could not be scrolled up into view
+   * (the end of a checklist under the keyboard) until iOS panned the page.
+   */
+  static publish() {
+    const b = Viewport.box();
+    const s = document.documentElement.style;
+    s.setProperty("--vv-top", `${Math.max(0, Math.round(b.top))}px`);
+    s.setProperty("--vv-height", `${Math.round(b.height)}px`);
+  }
+
   static init() {
     if (Viewport.started) return;
     Viewport.started = true;
     const later = () => setTimeout(Viewport.settle, 120);
+    let frame = 0;
+    const publishSoon = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(Viewport.publish); };
+    window.visualViewport?.addEventListener("resize", publishSoon);
+    window.visualViewport?.addEventListener("scroll", publishSoon);
+    window.addEventListener("resize", publishSoon);
+    Viewport.publish();
     window.visualViewport?.addEventListener("resize", later);
     document.addEventListener("focusout", later);
     // iOS zooms the page into a field whose text is smaller than 16px and

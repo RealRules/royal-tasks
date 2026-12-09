@@ -478,18 +478,43 @@ class KanbanApp {
       this.connLost = true;
       bar.hidden = false;
       bar.classList.remove("ok");
-      text.textContent = reason === "offline"
-        ? "You are offline. Changes cannot be saved until the connection is back."
-        : "No connection to the server. Changes cannot be saved until it is back; trying again every few seconds.";
+      this.connReason = reason;
+      text.textContent = this.connText();
       document.getElementById("conn-retry").hidden = false;
       return;
     }
     if (!this.connLost) return;
     this.connLost = false;
     bar.classList.add("ok");
-    text.textContent = "Connected again.";
+    const sending = this.api.waiting ? this.api.unsent : 0;
+    text.textContent = sending ? `Connected again. Sending ${sending} saved change${sending === 1 ? "" : "s"}…` : "Connected again.";
     document.getElementById("conn-retry").hidden = true;
     this.connHideTimer = setTimeout(() => { bar.hidden = true; bar.classList.remove("ok"); }, 2500);
+  }
+
+  /** What the red bar says: offline or no answer, and how many changes wait. */
+  connText() {
+    const n = this.api.waiting ? this.api.unsent : 0;
+    const kept = n
+      ? ` ${n} change${n === 1 ? " is" : "s are"} waiting and will be sent when it is back: keep this page open.`
+      : this.api.opLog ? " Changes you make wait and are sent when it is back (keep this page open)." : " Changes cannot be saved until it is back.";
+    return (this.connReason === "offline" ? "You are offline." : "No connection to the server; trying again every few seconds.") + kept;
+  }
+
+  /**
+   * Writes waiting for the connection (ApiClient.sendLater): the red bar
+   * says how many, and leaving the page asks first while any wait (they are
+   * kept in this page only).
+   */
+  bindPending() {
+    this.api.onPending = (n) => {
+      const text = document.getElementById("conn-text");
+      if (text && this.connLost) text.textContent = this.connText();
+      if (text && !this.connLost && n === 0 && document.getElementById("conn-banner")?.classList.contains("ok")) text.textContent = "Connected again. All changes are saved.";
+    };
+    window.addEventListener("beforeunload", (e) => {
+      if (this.api.waiting > 0) { e.preventDefault(); e.returnValue = ""; }
+    });
   }
 
   /**
@@ -525,6 +550,7 @@ class KanbanApp {
 
   bindConnection() {
     this.api.onNetwork = (ok) => this.setConnection(ok);
+    this.bindPending();
     window.addEventListener("offline", () => this.setConnection(false, "offline"));
     window.addEventListener("online", () => this.store.pollNow());
     document.getElementById("conn-retry")?.addEventListener("click", () => {
@@ -1757,15 +1783,18 @@ class KanbanApp {
       this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
     } catch (e) { this.toast(e.message, true); }
   }
-  async addCard(boardId, listId) {
-    const inp = document.getElementById(`new-card-${listId}`);
-    const title = (inp?.value || "").trim();
-    if (!title) return;
-    // Optimistic: insert the node immediately — no re-render flash.
-    // The id is patched to the real one once the server confirms.
+  /**
+   * A card on the board at once, before the server has it: a stand-in
+   * (faint, `.card-saving`, a `tmp_` id) at the end of the list. Returns
+   * { setTitle(text), saved(boardId, realId), failed() }: saved() swaps in
+   * the real card element once the server has made it, failed() takes the
+   * stand-in away. Used for a card typed into a list and for a share.
+   */
+  pendingCard(listId, title, { reveal = null } = {}) {
     const card = { id: "tmp_" + Math.random().toString(36).slice(2), title };
     const body = document.querySelector(`.list[data-list-id="${CSS.escape(listId)}"] [data-list-body]`);
     let tempEl = null;
+    let titleEl = null;
     if (body) {
       tempEl = document.createElement("div");
       tempEl.className = "card card-saving";
@@ -1773,54 +1802,70 @@ class KanbanApp {
       // The temp id is replaced with the real one once the server confirms, so
       // an in-place sync can recognise this node as the same card.
       tempEl.dataset.cardId = card.id;
-      const t = document.createElement("div");
-      t.className = "card-title text-sm leading-snug";
-      t.textContent = title;
-      tempEl.appendChild(t);
+      titleEl = document.createElement("div");
+      titleEl.className = "card-title text-sm leading-snug";
+      titleEl.textContent = title;
+      tempEl.appendChild(titleEl);
       body.appendChild(tempEl);
-      // In view with the field below it, above a phone's keyboard.
-      requestAnimationFrame(() => KanbanApp.revealRange(tempEl, inp));
+      // In view (with the field below it, above a phone's keyboard).
+      requestAnimationFrame(() => KanbanApp.revealRange(tempEl, reveal || tempEl));
       this.drag.bindCard(tempEl, card, listId);
       tempEl.addEventListener("click", () => { const b = this.store.activeBoard; if (b) this.modal.open(b, card.id); });
       this.drag.patchCount(listId, 1);
-      inp.value = "";
-      inp.focus();
     }
+    return {
+      setTitle: (text) => { card.title = text; if (titleEl) titleEl.textContent = text; },
+      saved: (boardId, realId) => {
+        card.id = realId;
+        // Keep the node's id in step, so a later in-place sync matches this node
+        // to the server's card instead of treating it as a new one.
+        if (tempEl) tempEl.dataset.cardId = realId;
+        // The stand-in was only a title. Swap in a real card element (tick,
+        // labels, people, date, badges), so what is set on the new card next
+        // shows on the board at once, not after the next full redraw.
+        const board = this.store.boards.find((b) => b.id === boardId);
+        const real = board?.cards?.find((c) => c.id === realId);
+        const list = board?.lists?.find((l) => l.id === listId);
+        const sel = `#lists .card[data-card-id="${CSS.escape(realId)}"]`;
+        if (tempEl && !tempEl.isConnected) {
+          // A redraw took the stand-in away meanwhile (a poll that came before
+          // the card was saved): the store has the card now, so show it.
+          if (this.store.activeBoardId === boardId) this.syncBoard();
+          document.querySelector(sel)?.classList.add("just-added");
+        } else if (tempEl && [...document.querySelectorAll(sel)].some((x) => x !== tempEl)) {
+          // A poll after the save but before this reply already drew the card:
+          // the stand-in goes, so it does not show twice.
+          tempEl.remove();
+          document.querySelector(sel)?.classList.add("just-added");
+        } else if (tempEl && real && list) {
+          const el = this.buildCardEl(real, list, board, this.canEdit());
+          el.classList.add("just-added"); // saved: a short flash of the accent
+          tempEl.replaceWith(el);
+          // The real card is taller than the stand-in: keep it in view.
+          if (reveal && document.activeElement === reveal) requestAnimationFrame(() => KanbanApp.revealRange(el, reveal));
+        }
+      },
+      failed: () => {
+        if (tempEl?.isConnected) { tempEl.remove(); this.drag.patchCount(listId, -1); }
+      },
+    };
+  }
+
+  async addCard(boardId, listId) {
+    const inp = document.getElementById(`new-card-${listId}`);
+    const title = (inp?.value || "").trim();
+    if (!title) return;
+    // Optimistic: the card shows at once; the server confirms.
+    const pending = this.pendingCard(listId, title, { reveal: inp });
+    if (inp) { inp.value = ""; inp.focus(); }
     try {
       const d = await this.api.call("create_card", { boardId, listId, title });
-      card.id = d.card.id;
-      // Keep the node's id in step, so a later in-place sync matches this node
-      // to the server's card instead of treating it as a new one.
-      if (tempEl) tempEl.dataset.cardId = card.id;
       this.store.updateBoardInPlace(d.board, true);
       this.store.noteWrite(d.version);
-      // The stand-in was only a title. Swap in a real card element (tick,
-      // labels, people, date, badges), so what is set on the new card next
-      // shows on the board at once, not after the next full redraw.
-      const board = this.store.boards.find((b) => b.id === boardId);
-      const real = board?.cards?.find((c) => c.id === card.id);
-      const list = board?.lists?.find((l) => l.id === listId);
-      if (tempEl && !tempEl.isConnected) {
-        // A redraw took the stand-in away meanwhile (a poll that came before
-        // the card was saved): the store has the card now, so show it.
-        this.syncBoard();
-        document.querySelector(`#lists .card[data-card-id="${CSS.escape(card.id)}"]`)?.classList.add("just-added");
-      } else if (tempEl && [...document.querySelectorAll(`#lists .card[data-card-id="${CSS.escape(card.id)}"]`)].some((x) => x !== tempEl)) {
-        // A poll after the save but before this reply already drew the card:
-        // the stand-in goes, so it does not show twice.
-        tempEl.remove();
-        document.querySelector(`#lists .card[data-card-id="${CSS.escape(card.id)}"]`)?.classList.add("just-added");
-      } else if (tempEl && real && list) {
-        const el = this.buildCardEl(real, list, board, this.canEdit());
-        el.classList.add("just-added"); // saved: a short flash of the accent
-        tempEl.replaceWith(el);
-        // The real card is taller than the stand-in: keep it in view.
-        if (document.activeElement === inp) requestAnimationFrame(() => KanbanApp.revealRange(el, inp));
-      }
-      this.maybeFetchCover(boardId, card.id);
+      pending.saved(boardId, d.card.id);
+      this.maybeFetchCover(boardId, d.card.id);
     } catch (e) {
-      tempEl?.remove();
-      if (body) this.drag.patchCount(listId, -1);
+      pending.failed();
       this.toast(e.message, true);
       try { await this.store.refresh(); } catch { /* offline — stays as-is until next poll */ }
     }
@@ -3133,32 +3178,39 @@ class KanbanApp {
       let title = $("#inbox-title").value.trim();
       if (!boardId || !listId || (existing && !cardId)) { this.toast(existing ? "Pick a card." : "Pick a board and list.", true); return; }
       const board = this.store.boards.find((x) => x.id === boardId);
-      const btn = $("#inbox-claim");
-      btn.disabled = true;
-      // A bare link onto an ordinary board: its page's title (see titleHint).
-      // Failing that, or on an end-to-end board, the address itself, which
-      // still makes the card a link.
-      if (!title && parts.url && !existing && !this.e2e?.isEncrypted(board)) {
-        btn.textContent = "Reading the page's title…";
-        try { title = (await this.api.call("page_title", { url: parts.url })).title || ""; } catch { /* the address will do */ }
-      }
-      title = title || parts.url || "";
+      // The dialog closes at once and the board opens with the new card on
+      // it (a stand-in, faint, until the server has it); the rest goes on
+      // behind: the page's title, the card, its files. On a phone this took
+      // seconds with the dialog still up. A share that fails comes back in
+      // the dialog, so it is not lost.
+      close();
+      this.store.selectBoard(boardId);
+      const pending = existing ? null : this.pendingCard(listId, title || parts.url || item.title || "Shared card");
       try {
+        // A bare link onto an ordinary board: its page's title (see titleHint).
+        // Failing that, or on an end-to-end board, the address itself, which
+        // still makes the card a link.
+        if (!title && parts.url && !existing && !this.e2e?.isEncrypted(board)) {
+          try { title = (await this.api.call("page_title", { url: parts.url })).title || ""; } catch { /* the address will do */ }
+          if (title) pending?.setTitle(title);
+        }
+        title = title || parts.url || "";
         // A share kept on this device (service worker) never reached the
         // server, so the browser adds it, encrypting when the board is
         // end-to-end. A server-held share on an ordinary board is claimed there.
         if (local || (this.e2e && this.e2e.isEncrypted(board))) {
-          await this.claimOnClient(board, item, { listId, title, cardId }, local);
+          await this.claimOnClient(board, item, { listId, title, cardId }, local,
+            (newId) => pending?.saved(boardId, newId));
         } else {
           const d = await this.api.call("claim_inbox", { inboxId: item.id, boardId, listId, title, cardId });
-          this.store.updateBoardInPlace(d.board); this.store.noteWrite(d.version);
+          this.store.updateBoardInPlace(d.board, true); this.store.noteWrite(d.version);
+          if (d.card?.id) pending?.saved(boardId, d.card.id); else this.syncBoard();
         }
-        this.store.selectBoard(boardId);
-        close();
         this.toast(existing ? "Added to the card." : "Card created from share.");
       } catch (e) {
-        this.toast(e.message, true);
-        checkReady(); // the button's label and state, as before
+        pending?.failed();
+        this.toast(`The share could not be added: ${e.message}`, true);
+        this.openInbox(item, local);
       }
     });
   }
@@ -3172,7 +3224,7 @@ class KanbanApp {
    * ApiClient hook, and a share kept on this device never reached the server
    * at all.
    */
-  async claimOnClient(board, item, target, local) {
+  async claimOnClient(board, item, target, local, onCreated = null) {
     if (this.e2e && this.e2e.isLocked(board)) throw new Error("Unlock the board first.");
     const text = [item.text, item.url].filter(Boolean).join("\n");
     const parts = KanbanApp.shareParts({ ...item, title: target.title || item.title });
@@ -3191,6 +3243,7 @@ class KanbanApp {
       cardId = created.card?.id;
       if (!cardId) throw new Error("Could not create the card.");
       this.store.updateBoardInPlace(created.board, true);
+      onCreated?.(cardId); // on the board as a real card now; text and files follow
       if (parts.description) {
         const upd = await this.api.call("update_card", { boardId: board.id, cardId, description: parts.description });
         this.store.updateBoardInPlace(upd.board, true);
@@ -3209,7 +3262,8 @@ class KanbanApp {
         if (res.ok) files.push(new File([await res.arrayBuffer()], f.name || "file", { type: f.mime || "application/octet-stream" }));
       }
     }
-    if (files.length) await this.uploadAttachments(board.id, cardId, files);
+    // Behind the closed dialog: a toast with a bar shows the files going up.
+    if (files.length) await this.uploadWithProgress(board.id, cardId, files, "Attaching");
     this.store.updateBoardInPlace(this.store.boards.find((b) => b.id === board.id), false);
     return cardId;
   }

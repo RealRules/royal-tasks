@@ -166,6 +166,20 @@ interface StorageInterface
      */
     public function throttle(string $bucket, string $key, int $limit, int $windowSeconds): int;
 
+    /** True once the op_log table exists (v17): writes sent again are done once. */
+    public function hasOpLog(): bool;
+
+    /**
+     * A write the browser is sending, by its one-off id, scoped to the user.
+     *
+     * @return 'new'|'running'|array{0:'done',1:?string}
+     */
+    public function claimOp(string $userId, string $opId): string|array;
+
+    public function finishOp(string $userId, string $opId, ?string $result): void;
+
+    public function releaseOp(string $userId, string $opId): void;
+
     /**
      * "Stay signed in" tokens. Only a hash of the validator is stored. Before
      * the v6 schema these are no-ops (and findAuthToken returns null), so an

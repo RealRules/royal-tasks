@@ -811,6 +811,64 @@ const WATCH_LOGIN = () => {
   await p.keyboard.press('Escape');
   await sleep(300);
 
+  console.log('Offline: changes wait and are sent once when back');
+  const off = await p.evaluate(async (bid) => {
+    const app = window.app, b = app.store.boards.find((x) => x.id === bid);
+    const d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'Rename me offline' });
+    app.store.updateBoardInPlace(d.board);
+    return { cid: d.card.id, listId: b.lists[0].id };
+  }, setup.boardId);
+  await sleep(300);
+  // The title changed in the card shows on the board at once (also online).
+  await p.click(`#lists .card[data-card-id="${off.cid}"] .card-title`);
+  await p.waitForSelector('#card-modal #cm-title');
+  await p.setOfflineMode(true);
+  const renamed = await p.evaluate((cid) => {
+    const t = document.getElementById('cm-title');
+    t.value = 'Renamed offline';
+    t.dispatchEvent(new Event('change', { bubbles: true }));
+    return document.querySelector(`#lists .card[data-card-id="${cid}"] .card-title`)?.textContent;
+  }, off.cid);
+  ok(renamed === 'Renamed offline', `a changed title shows on the board at once (${renamed})`);
+  await p.keyboard.press('Escape');
+  await sleep(200);
+  // A card added offline shows at once and waits.
+  await p.evaluate((lid) => {
+    const inp = document.getElementById(`new-card-${lid}`);
+    inp.value = 'Added offline';
+    window.app.addCard(window.app.store.activeBoardId, lid);
+  }, off.listId);
+  await p.waitForFunction(() => /waiting/.test(document.getElementById('conn-text')?.textContent || ''), { timeout: 15000 }).catch(() => {});
+  const waitState = await p.evaluate(() => ({
+    bar: document.getElementById('conn-text')?.textContent || '',
+    shown: [...document.querySelectorAll('#lists .card')].some((c) => /Added offline/.test(c.textContent)),
+    title: [...document.querySelectorAll('#lists .card')].some((c) => /Renamed offline/.test(c.textContent)),
+    unsent: window.app.api.unsent,
+  }));
+  ok(waitState.shown && waitState.title && waitState.unsent >= 2, 'offline: the new card and the new title stay on screen, the writes wait', JSON.stringify(waitState));
+  ok(/2 changes are waiting/.test(waitState.bar), `the red bar says how many wait (${waitState.bar})`);
+  await p.setOfflineMode(false);
+  await p.evaluate(() => window.app.store.pollNow());
+  await p.waitForFunction(() => window.app.api.unsent === 0, { timeout: 40000 }).catch(() => {});
+  const sent = await p.evaluate(async (bid, cid) => {
+    const b = (await window.app.api.call('list_boards')).boards.find((x) => x.id === bid);
+    return { unsent: window.app.api.unsent, title: b.cards.find((c) => c.id === cid)?.title,
+      added: b.cards.filter((c) => c.title === 'Added offline').length,
+      faint: !!document.querySelector('#lists .card.card-saving') };
+  }, setup.boardId, off.cid);
+  ok(sent.unsent === 0 && sent.title === 'Renamed offline' && sent.added === 1 && !sent.faint,
+    'back online: both are sent, each once, and the new card is a real card', JSON.stringify(sent));
+
+  // Dialogs are sized to the part of the screen one can see (iOS keyboard).
+  const vv = await p.evaluate(() => {
+    const m = document.getElementById('card-modal');
+    m.classList.remove('hidden');
+    const r = { vh: getComputedStyle(document.documentElement).getPropertyValue('--vv-height').trim(), h: Math.round(m.getBoundingClientRect().height), inner: window.innerHeight };
+    m.classList.add('hidden');
+    return r;
+  });
+  ok(vv.vh === `${vv.inner}px` && vv.h === vv.inner, 'dialogs take the height of the visible part of the screen', JSON.stringify(vv));
+
   console.log('A deleted card stays gone');
   // A poll sent just before the delete, answered just after it, carries the
   // board with the card still on it: it must not bring the card back.

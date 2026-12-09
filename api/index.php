@@ -50,6 +50,55 @@ $boards->expectBoardVersion(
 // Method + CSRF policy before anything touches state.
 Security::enforce($action);
 
+// A write sent again is done once. The browser gives each write a one-off
+// id (opId) and sends the same write again, with the same id, when it got no
+// answer (the connection dropped, or it waited offline). The first request
+// to arrive notes the id and does the write; the record says it is done, and
+// what it made, once the answer goes out (or is forgotten if it failed). A
+// request with an id already noted does nothing again: it answers with the
+// board as it is now (and what the first one made), or, while the first is
+// still running, 425 so the browser asks again shortly. Ids are per user.
+$opId = (is_string($in['opId'] ?? null) && preg_match('/^[0-9a-f]{32}$/', $in['opId'])) ? $in['opId'] : '';
+if ($opId !== '' && !Security::isReadOnlyAction($action) && !in_array($action, ['login', 'logout'], true)
+    && $store->hasOpLog() && ($opUser = $auth->currentUser()) !== null) {
+    $claim = $store->claimOp((string)$opUser['id'], $opId);
+    if ($claim === 'running') {
+        Helpers::fail('That change is still being saved.', 425, ['opPending' => true]);
+    }
+    if (is_array($claim)) {
+        [, $made] = $claim;
+        $answer = ['ok' => true, 'replayed' => true, 'version' => $store->getVersion()];
+        $boardId = (string)($in['boardId'] ?? '');
+        if ($made !== null && str_starts_with($made, 'board:')) {
+            $boardId = substr($made, 6);
+        }
+        $b = $boardId !== '' ? $store->find('boards', $boardId) : null;
+        if ($b && Helpers::canView($opUser, $b)) {
+            $b['myRole'] = Helpers::boardRole($opUser, $b) ?? 'view';
+            $answer['board'] = $b;
+            if ($made !== null && str_starts_with($made, 'card:')) {
+                foreach ($b['cards'] ?? [] as $c) {
+                    if (($c['id'] ?? null) === substr($made, 5)) {
+                        $answer['card'] = $c;
+                        break;
+                    }
+                }
+            }
+        }
+        Helpers::json($answer);
+    }
+    $opUserId = (string)$opUser['id'];
+    Helpers::$beforeRespond = function ($data, int $status) use ($store, $opUserId, $opId, $action): void {
+        if ($status < 300 && is_array($data) && ($data['ok'] ?? false)) {
+            $made = $action === 'create_board' && isset($data['board']['id']) ? 'board:' . $data['board']['id']
+                : (isset($data['card']['id']) ? 'card:' . $data['card']['id'] : null);
+            $store->finishOp($opUserId, $opId, $made);
+        } else {
+            $store->releaseOp($opUserId, $opId);
+        }
+    };
+}
+
 try {
     switch ($action) {
         // ---- public ----
@@ -60,6 +109,7 @@ try {
                 'user' => Helpers::sanitizeUser($u),
                 'csrfToken' => Security::csrfToken(),
                 'mustChangePassword' => !empty($u['mustChangePassword']),
+                'opLog' => $store->hasOpLog(),
             ]);
         }
         case 'logout':
@@ -78,6 +128,9 @@ try {
                 'mustChangePassword' => $u ? !empty($u['mustChangePassword']) : false,
                 'version' => $store->getVersion(),
                 'canForgot' => (new Accounts($store))->canForgot(),
+                // Writes sent again are done once (v17): the browser may
+                // keep writes made offline and send them when it can.
+                'opLog' => $store->hasOpLog(),
             ]);
         }
         case 'change_password': {

@@ -9,6 +9,28 @@ class ApiClient {
   static CLAIM_CHECKED = new Set(["seal_board_content", "save_board_key", "save_labels"]);
   /** Actions that may rightly take minutes (a large import, sealing a whole board). */
   static SLOW = new Set(["import_into_board", "import_board", "seal_board_content", "send_test_mail", "upgrade"]);
+  /**
+   * Writes that are NOT kept and sent again when the server cannot be
+   * reached (see sendLater): account and administration changes, which
+   * should happen while one watches, and those that make the server fetch,
+   * upload, or rewrite a board in several steps the browser drives.
+   */
+  static NOT_QUEUED = new Set([
+    "login", "logout", "change_password", "forgot_password", "complete_reset", "accept_invite",
+    "update_profile", "create_user", "update_user", "delete_user", "invite_user", "revoke_invite",
+    "send_reset_link", "save_admin_settings", "send_test_mail", "calendar_save", "calendar_off",
+    "page_title", "fetch_cover", "fetch_item_link", "prepare_attachment",
+    "move_card_to_board", "seal_board_content", "save_board_key", "import_into_board", "import_board",
+    "share_board", "unshare_board", "delete_board",
+  ]);
+
+  /** A one-off id for a write, so the server does it once however often it is sent. */
+  static newOpId() {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  }
+
   static READ_ONLY = new Set(["me", "poll", "list_boards", "list_users", "get_inbox", "get_board_key", "preview_delete_user", "calendar_settings", "calendar_names", "admin_settings"]);
 
   constructor(base = "api/index.php") {
@@ -30,6 +52,16 @@ class ApiClient {
     this.onConflict = null;
     /** boardId => promise of the last write sent for that board. */
     this.boardQueues = new Map();
+    /** The server does a write sent again only once (op log, from `me`). */
+    this.opLog = false;
+    /** How many writes wait for the connection (sendLater); onPending(n) is told. */
+    this.waiting = 0;
+    /** Writes sent through call() and not yet answered (queued ones included). */
+    this.unsent = 0;
+    this.onPending = null;
+    /** Writes waiting to be sent again, woken when any answer arrives. */
+    this.wakers = new Set();
+    if (typeof window !== "undefined") window.addEventListener("online", () => this.wake());
   }
 
   /**
@@ -137,9 +169,51 @@ class ApiClient {
     } catch { /* the page is going; the queue sends it if it stays */ }
   }
 
+  /**
+   * A write that got no answer (offline, or the server did not reply in
+   * time) is kept here and sent again, with the same one-off id, until it
+   * gets one: when the browser says it is online, when any other request is
+   * answered, or after a pause that grows from 3 to 30 seconds. The caller's
+   * promise waits meanwhile, so what was shown on screen stays, and the
+   * writes to one board still go in order (the board's queue waits too).
+   * The server does a write sent again once (its op log), so a write that
+   * did arrive but whose answer was lost is not done twice. Kept in this
+   * page only: closing it asks first while any wait (see onPending).
+   */
+  async sendLater(action, original, options) {
+    const first = !options.waiting;
+    if (first) { this.waiting++; this.onPending?.(this.waiting); }
+    try {
+      const tries = (options.waitTries || 0) + 1;
+      await new Promise((resolve) => {
+        const done = () => { clearTimeout(t); this.wakers.delete(done); resolve(); };
+        const t = setTimeout(done, Math.min(30000, 3000 * tries));
+        this.wakers.add(done);
+      });
+      return await this.send(action, original, { ...options, waiting: true, waitTries: tries });
+    } finally {
+      if (first) { this.waiting--; this.onPending?.(this.waiting); }
+    }
+  }
+
+  /** Something answered (or the browser is online again): send what waits. */
+  wake() {
+    if (!this.wakers.size) return;
+    const all = [...this.wakers];
+    this.wakers.clear();
+    all.forEach((w) => w());
+  }
+
   call(action, params = {}, options = {}) {
     if (ApiClient.READ_ONLY.has(action)) return this.send(action, params, options);
-    return this.queued(params?.boardId, () => this.send(action, params, options));
+    // Every write not yet answered, also those queued behind one that waits
+    // for the connection: what the red bar counts while offline.
+    this.unsent++;
+    this.onPending?.(this.waiting);
+    const p = this.queued(params?.boardId, () => this.send(action, params, options));
+    const settle = () => { this.unsent--; this.onPending?.(this.waiting); };
+    p.then(settle, settle);
+    return p;
   }
 
   async send(action, params = {}, options = {}) {
@@ -153,6 +227,10 @@ class ApiClient {
     // hook below encrypts, and retrying with its output encrypted the text a
     // second time, which every client then showed as ciphertext.
     const original = params;
+    // A write that can wait for the connection gets a one-off id, kept for
+    // every time it is sent, so the server does it once (sendLater).
+    const queueable = !readOnly && this.opLog && !ApiClient.NOT_QUEUED.has(action);
+    if (queueable && !options.opId) options = { ...options, opId: ApiClient.newOpId() };
     // Encryption hook: may rewrite/extend the parameters (and may throw to
     // refuse a mutation on a locked board rather than send plaintext).
     if (!readOnly && this.beforeSend) params = this.beforeSend(action, params) || params;
@@ -171,7 +249,8 @@ class ApiClient {
       if (!this.csrfToken && action !== "login") await this.ensureCsrfToken();
       opts.headers["Content-Type"] = "application/json";
       if (this.csrfToken) opts.headers["X-CSRF-Token"] = this.csrfToken;
-      opts.body = JSON.stringify(this.withBoardVersion(params));
+      const body = this.withBoardVersion(params);
+      opts.body = JSON.stringify(options.opId ? { ...body, opId: options.opId } : body);
     }
 
     // A request that hangs (a phone between networks) is given up after a
@@ -195,21 +274,30 @@ class ApiClient {
     let data = null;
     try {
       try {
-        res = await fetch(url, opts);
-      } catch {
-        throw lost();
+        try {
+          res = await fetch(url, opts);
+        } catch {
+          throw lost();
+        }
+        try { data = await res.json(); } catch {
+          if (abort.signal.aborted) throw lost();
+          this.onNetwork?.(true);
+          const err = new Error(`Server error (HTTP ${res.status})`);
+          err.status = res.status;
+          throw err;
+        }
+      } finally {
+        clearTimeout(timer);
       }
-      try { data = await res.json(); } catch {
-        if (abort.signal.aborted) throw lost();
-        this.onNetwork?.(true);
-        const err = new Error(`Server error (HTTP ${res.status})`);
-        err.status = res.status;
-        throw err;
-      }
-    } finally {
-      clearTimeout(timer);
+    } catch (e) {
+      // No answer: a write that can wait is kept and sent again, with the
+      // same id, once the connection is back. What it changed stays on screen.
+      if (e.network && queueable) return this.sendLater(action, original, options);
+      throw e;
     }
     this.onNetwork?.(true);
+    this.wake();
+    if (data && typeof data.opLog === "boolean") this.opLog = data.opLog;
     // Signed out on the server (the session and the remembered device both
     // gone): say so, rather than keep a board on screen that no longer
     // changes, or call it a lost connection.
@@ -230,6 +318,12 @@ class ApiClient {
     this.learnVersions(data);
 
     if (!res.ok || !data || data.ok === false) {
+      // The same write (same id) is still being done by an earlier sending
+      // of it: ask again shortly for how it went.
+      if (res.status === 425 && data?.opPending && options.opId) {
+        await new Promise((r) => setTimeout(r, 1500));
+        return this.send(action, original, options);
+      }
       // A rotated token (another tab signed in) is worth one silent retry —
       // unless the account changed, in which case ensureCsrfToken throws and
       // the action must not be replayed under the other user's identity.

@@ -69,9 +69,27 @@ final class Helpers
         return (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.vP');
     }
 
+    /**
+     * Called once with the answer and its status, just before it is sent (the
+     * API uses it to record a write as done, or to forget a failed one; see
+     * the op log in api/index.php). Cleared before it runs.
+     *
+     * @var null|Closure(mixed, int): void
+     */
+    public static ?Closure $beforeRespond = null;
+
     /** @param mixed $data */
     public static function json($data, int $status = 200): never
     {
+        if (self::$beforeRespond !== null) {
+            $hook = self::$beforeRespond;
+            self::$beforeRespond = null;
+            try {
+                $hook($data, $status);
+            } catch (Throwable $e) {
+                error_log('Royal Tasks: ' . $e->getMessage());
+            }
+        }
         $body = json_encode($data, JSON_UNESCAPED_UNICODE);
         if ($body === false) {
             // Never send an empty 200: the client would parse it as a failure
