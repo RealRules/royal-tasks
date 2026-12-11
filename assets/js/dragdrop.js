@@ -69,6 +69,59 @@ class DragDrop {
   }
 
   /**
+   * Set the card in the hand down: the follower glides from where it was let
+   * go to the card's place in the list (`el`, already put there and kept
+   * out of sight until the follower arrives), loses its lift on the way, and
+   * goes. The follower is taken from this.layer first, so the dragend that
+   * comes next does not remove it mid-flight.
+   */
+  glideTo(el) {
+    const layer = this.layer;
+    this.layer = null;
+    this.stopAutoScroll();
+    if (!layer || !el?.isConnected) { layer?.remove(); return; }
+    const r = el.getBoundingClientRect();
+    el.style.visibility = "hidden";
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      layer.remove();
+      el.style.visibility = "";
+    };
+    layer.style.transition = "transform .24s cubic-bezier(.2, .8, .2, 1), box-shadow .24s ease, border-color .24s ease";
+    layer.style.width = `${r.width}px`;
+    requestAnimationFrame(() => {
+      layer.classList.add("landing");
+      layer.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`;
+    });
+    layer.addEventListener("transitionend", (e) => { if (e.propertyName === "transform") finish(); });
+    setTimeout(finish, 450); // in case no transition runs (nothing to move)
+  }
+
+  /**
+   * Move the cards of the given list bodies smoothly when a change shifts
+   * them (the drop marker arriving or leaving): each is measured before
+   * `change`, then slides from where it was to where it is now. Measured as
+   * seen, so a card still sliding from the last change continues from there.
+   */
+  slideCards(bodies, change) {
+    const cards = [];
+    for (const b of new Set(bodies.filter(Boolean))) {
+      b.querySelectorAll(".card:not(.drag-source)").forEach((c) => cards.push([c, c.getBoundingClientRect().top]));
+    }
+    change();
+    for (const [c, before] of cards) {
+      if (!c.isConnected) continue;
+      const dy = before - c.getBoundingClientRect().top;
+      if (Math.abs(dy) < 1) continue;
+      c._slide?.cancel();
+      c._slide = c.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+        { duration: 200, easing: "cubic-bezier(.2, .8, .2, 1)" });
+    }
+  }
+
+  /**
    * Scroll the board strip horizontally while a drag approaches its edge.
    *
    * On a narrow screen the lists extend past the viewport, so the list a card
@@ -198,12 +251,9 @@ class DragDrop {
         if (this.marker && this.marker.parentNode === bodyEl) bodyEl.insertBefore(draggedEl, this.marker);
         else bodyEl.appendChild(draggedEl);
         draggedEl.classList.remove("dragging", "drag-source");
-        // Set down: the card settles from lifted to rest in its new place.
-        // Moved a few pixels, never resized, so the list keeps its size.
-        draggedEl.classList.remove("card-settle");
-        void draggedEl.offsetWidth;
-        draggedEl.classList.add("card-settle");
-        draggedEl.addEventListener("animationend", () => draggedEl.classList.remove("card-settle"), { once: true });
+        // Set down: the card in the hand glides from where it was let go into
+        // its place, and the card shows there when it arrives.
+        this.glideTo(draggedEl);
       }
       this.lastDragEnd = performance.now();
       // The index is the card's position among the *other* cards, which is what
@@ -401,8 +451,11 @@ class DragDrop {
     let next = m.nextElementSibling;
     while (next && next.classList.contains("drag-source")) next = next.nextElementSibling;
     if (m.parentNode === bodyEl && next === (after || null)) return;
-    if (after) bodyEl.insertBefore(m, after);
-    else bodyEl.appendChild(m);
+    // The cards make room (and close up where it left) by sliding, not jumping.
+    this.slideCards([bodyEl, m.parentNode], () => {
+      if (after) bodyEl.insertBefore(m, after);
+      else bodyEl.appendChild(m);
+    });
   }
 
   /**

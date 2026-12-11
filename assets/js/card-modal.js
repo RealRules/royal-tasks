@@ -528,7 +528,7 @@ class CardModal {
       labels: this.app.cardLabels(card, this.board).length > 0,
       people: (card.assignees || []).some((id) => people.get(id)),
       date: !!q("#cm-due")?.value || !!this.dateOpen,
-      lists: (card.checklists || []).length > 0 || !!q("#cm-checklists .checklist-saving"),
+      lists: (card.checklists || []).length > 0,
       files: (card.attachments || []).length > 0,
     };
     // In this order along the row, each to its own line when used.
@@ -1124,8 +1124,13 @@ class CardModal {
       }
       return [null, -1];
     };
-    if (op.kind === "add") {
-      const k = lists.find((x) => x.id === op.checklistId);
+    if (op.kind === "addList") {
+      // A checklist not saved yet: shown at once (faint, its title and
+      // Remove waiting), under a stand-in id until the server gives it one.
+      if (lists.some((x) => x.id === resolve(op.tempKid))) return;
+      (card.checklists ||= []).push({ id: op.tempKid, title: op.title, items: [], pending: true });
+    } else if (op.kind === "add") {
+      const k = lists.find((x) => x.id === resolve(op.checklistId));
       if (!k || find(resolve(op.tempId))[0]) return;
       (k.items ||= []).push({ id: op.tempId, text: op.text, done: false, assignee: null, pending: true });
     } else if (op.kind === "delete") {
@@ -1133,7 +1138,7 @@ class CardModal {
       if (k) k.items.splice(i, 1);
     } else if (op.kind === "move") {
       const [k, i] = find(resolve(op.itemId));
-      const to = lists.find((x) => x.id === op.toChecklistId);
+      const to = lists.find((x) => x.id === resolve(op.toChecklistId));
       if (!k || !to) return;
       const [item] = k.items.splice(i, 1);
       (to.items ||= []).splice(Math.min(op.toIndex, to.items.length), 0, item);
@@ -1158,28 +1163,40 @@ class CardModal {
       }
       batch.forEach((x) => { x.batched = x !== op; });
     }
+    // A checklist made on screen has a stand-in id until the server answers;
+    // by the time a later op goes out (they go in order) it has its real one.
+    const kid = (id) => this.resolveItemId(id);
     try {
       let d = null;
-      if (op.kind === "add") {
-        d = await api.call("add_item", { ...base, checklistId: op.checklistId, text: op.text });
+      if (op.kind === "addList") {
+        const before = new Set((this.store.boards.find((b) => b.id === op.boardId)?.cards?.find((c) => c.id === op.cardId)?.checklists || [])
+          .map((k) => k.id));
+        d = await api.call("add_checklist", { ...base, title: op.title });
+        // The server adds it at the end: that is the new checklist, and its id.
+        const lists = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists || [];
+        const made = [...lists].reverse().find((k) => !before.has(k.id)) || lists[lists.length - 1];
+        if (made) this.itemIds.set(op.tempKid, made.id);
+      } else if (op.kind === "add") {
+        d = await api.call("add_item", { ...base, checklistId: kid(op.checklistId), text: op.text });
         // The server adds at the end: that is the new item, and its real id.
-        const k = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === op.checklistId);
+        const k = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === kid(op.checklistId));
         const made = k?.items?.[k.items.length - 1];
         if (made) this.itemIds.set(op.tempId, made.id);
       } else if (op.kind === "delete") {
         // A new item that never got saved is simply gone.
         const ids = batch.map((x) => this.resolveItemId(x.itemId)).filter((id) => !String(id).startsWith("tmp_"));
         if (ids.length === 1 && batch.length === 1) {
-          d = await api.call("delete_item", { ...base, checklistId: op.checklistId, itemId: ids[0] });
+          d = await api.call("delete_item", { ...base, checklistId: kid(op.checklistId), itemId: ids[0] });
         } else if (ids.length) {
           d = await api.call("delete_items", { ...base, itemIds: ids });
         }
       } else {
         const id = this.resolveItemId(op.itemId);
         if (!String(id).startsWith("tmp_")) { // a new item that never got saved is simply gone
-          d = await api.call("move_item", { ...base, checklistId: op.fromChecklistId, itemId: id, toChecklistId: op.toChecklistId, toIndex: op.toIndex });
-          if (op.fromChecklistId !== op.toChecklistId) {
-            const moved = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === op.toChecklistId)?.items?.[op.toIndex];
+          const from = kid(op.fromChecklistId), to = kid(op.toChecklistId);
+          d = await api.call("move_item", { ...base, checklistId: from, itemId: id, toChecklistId: to, toIndex: op.toIndex });
+          if (from !== to) {
+            const moved = d.board?.cards?.find((x) => x.id === op.cardId)?.checklists?.find((x) => x.id === to)?.items?.[op.toIndex];
             if (moved && moved.id !== id) this.itemIds.set(id, moved.id);
           }
         }
@@ -1594,11 +1611,12 @@ class CardModal {
       // attribute).
       const kid = this.esc(k.id);
       return `
-      <div class="cm-checklist" data-checklist="${kid}">
+      <div class="cm-checklist${k.pending ? " pending" : ""}" data-checklist="${kid}">
         <div class="flex items-center gap-2">
-          <input class="input input-bare font-bold text-sm flex-1" style="padding:4px 8px" data-checklist-title="${kid}" value="${this.esc(k.title)}" title="Click to rename" ${ro} />
+          <input class="input input-bare font-bold text-sm flex-1" style="padding:4px 8px" data-checklist-title="${kid}" value="${this.esc(k.title)}"
+                 title="${k.pending ? "Saving…" : "Click to rename"}" ${k.pending ? "disabled" : ro} />
           <span class="badge ${this.checklistProgress(k) === 100 ? "done" : ""}">${this.checklistProgress(k)}%</span>
-          <button class="btn btn-ghost" data-del-checklist="${kid}" ${ro}>Remove</button>
+          <button class="btn btn-ghost" data-del-checklist="${kid}" ${k.pending ? "disabled" : ro}>Remove</button>
         </div>
         <div class="progress mt-2"><div style="width:${this.checklistProgress(k)}%"></div></div>
         <div class="flex flex-col gap-1 mt-2" data-items="${kid}">
@@ -1659,12 +1677,12 @@ class CardModal {
     if (counts) counts.textContent = this.countsText(card);
     this.bindChecklists(card);
     if (clearKid) {
-      const fi = box.querySelector(`#new-item-${CSS.escape(clearKid)}`);
+      const fi = box.querySelector(`#new-item-${CSS.escape(this.resolveItemId(clearKid))}`);
       if (fi) { fi.value = ""; CardModal.focusQuietly(fi); }
     } else if (caret) {
       const sel = caret.item
-        ? box.querySelector(`[data-new-item="${CSS.escape(caret.item)}"]`)
-        : box.querySelector(`[data-checklist-title="${CSS.escape(caret.title)}"]`);
+        ? box.querySelector(`[data-new-item="${CSS.escape(this.resolveItemId(caret.item))}"]`)
+        : box.querySelector(`[data-checklist-title="${CSS.escape(this.resolveItemId(caret.title))}"]`);
       if (sel) {
         sel.value = caret.value;
         CardModal.focusQuietly(sel);
@@ -2367,33 +2385,16 @@ class CardModal {
         this.close();
       } catch (e) { this.app.toast(e.message, true); }
     });
-    // A checklist on its way shows at once as a dashed row with a spinner;
-    // the saved one takes its place.
-    q("#cm-add-list")?.addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      if (btn.classList.contains("is-busy")) return;
-      btn.classList.add("is-busy");
-      const pending = document.createElement("div");
-      pending.className = "checklist-saving";
-      pending.setAttribute("role", "status");
-      const spin = document.createElement("span");
-      spin.className = "spinner";
-      spin.setAttribute("aria-hidden", "true");
-      pending.append(spin, document.createTextNode("Adding checklist…"));
-      q("#cm-checklists")?.append(pending);
-      this.layoutSections(); // the checklists' line, with its pending row
-      pending.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      const boardId = this.board.id;
-      try {
-        const d = await api.call("add_checklist", { boardId, cardId: card.id, title: "Checklist" });
-        store.updateBoardInPlace(d.board, true);
-        if (this.cardId === card.id) this.refreshChecklists();
-        this.app.refreshCardFace(boardId, card.id);
-      } catch (err) { this.app.toast(err.message, true); }
-      finally {
-        pending.remove();
-        btn.classList.remove("is-busy");
-        if (this.cardId === card.id) this.layoutSections();
+    // A new checklist shows at once (an op like an item's, queueItemOp): no
+    // waiting for the server. The field for its first item has the cursor;
+    // items typed there go after the checklist, under its real id.
+    q("#cm-add-list")?.addEventListener("click", () => {
+      const tempKid = "tmp_k" + Math.random().toString(36).slice(2, 10);
+      this.queueItemOp({ kind: "addList", tempKid, title: "Checklist" });
+      const field = this.root.querySelector(`#new-item-${CSS.escape(tempKid)}`);
+      if (field) {
+        CardModal.focusQuietly(field);
+        requestAnimationFrame(() => CardModal.revealNewItem(field));
       }
     });
     this.bindChecklists(card);

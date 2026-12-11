@@ -504,6 +504,38 @@ const WATCH_LOGIN = () => {
   ok(Math.abs(marker.mh - marker.h) <= 1, `placeholder is the card's height at once (${marker.mh} of ${marker.h}px)`);
   ok(marker.anim === 'none', 'placeholder does not bounce');
 
+  // Across lists: the cards make room by sliding; let go, the card glides in.
+  const glide = await p.evaluate(async (id) => {
+    const frame = () => new Promise((r) => requestAnimationFrame(r));
+    const src = document.querySelector(`#lists .card[data-card-id="${id}"]`);
+    const lists = [...document.querySelectorAll('#lists .list')];
+    const target = lists.find((l) => !l.contains(src) && l.querySelectorAll('[data-list-body] .card').length >= 1);
+    if (!target) return { skipped: true };
+    const body = target.querySelector('[data-list-body]');
+    const first = body.querySelector('.card');
+    const r = src.getBoundingClientRect(), f = first.getBoundingClientRect();
+    const dt = new DataTransfer();
+    src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.x + 10, clientY: r.y + 10 }));
+    await frame(); await frame();
+    // Over the top half of the target list's first card: the marker goes above it.
+    const x = f.x + f.width / 2, y = f.y + 4;
+    body.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+    const sliding = [...body.querySelectorAll('.card')].some((c) => c.getAnimations().length > 0);
+    body.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+    src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    await frame();
+    const layer = document.querySelector('.drag-layer');
+    const during = { layer: !!layer, landing: !!layer?.classList.contains('landing'), hidden: src.style.visibility === 'hidden', inTarget: body.contains(src) };
+    await new Promise((res) => setTimeout(res, 600));
+    return { sliding, during, after: { layer: !!document.querySelector('.drag-layer'), visible: src.style.visibility === '' } };
+  }, setup.ids['In 2 days']);
+  if (!glide.skipped) {
+    ok(glide.sliding, 'dragged over another list, its cards slide to make room');
+    ok(glide.during.layer && glide.during.landing && glide.during.hidden && glide.during.inTarget,
+      'let go, the card in the hand glides into its place (the card waits there unseen)', JSON.stringify(glide.during));
+    ok(!glide.after.layer && glide.after.visible, 'and once there, the follower goes and the card shows', JSON.stringify(glide.after));
+  }
+
   console.log('Several clients at once');
   // A second browser, signed in on its own, works on the same board.
   const ctxB = await browser.createBrowserContext();
@@ -556,16 +588,27 @@ const WATCH_LOGIN = () => {
   ok(kept.shown, "and the live board's new comment shows");
   await p.evaluate(() => { document.getElementById('cm-comment').value = ''; });
 
-  // A checklist on its way shows a spinner row, then the checklist.
+  // A new checklist shows at once, with the cursor in its first item's
+  // field; an item typed before the server has answered lands in it.
   const before = await p.evaluate(() => document.querySelectorAll('#cm-checklists .cm-checklist').length);
   await p.click('#cm-add-list');
-  const spinning = await p.evaluate(() => !!document.querySelector('#cm-checklists .checklist-saving .spinner')
-    && document.getElementById('cm-add-list').classList.contains('is-busy'));
-  ok(spinning, 'adding a checklist shows a spinner at once');
-  await p.waitForFunction((n) => document.querySelectorAll('#cm-checklists .cm-checklist').length === n + 1
-    && !document.querySelector('.checklist-saving'), { timeout: 5000 }, before).catch(() => {});
-  ok(await p.evaluate((n) => document.querySelectorAll('#cm-checklists .cm-checklist').length === n + 1
-    && !document.querySelector('.checklist-saving'), before), 'then the saved checklist takes its place');
+  const atOnce = await p.evaluate((n) => {
+    const k = [...document.querySelectorAll('#cm-checklists .cm-checklist')];
+    const last = k[k.length - 1];
+    return { count: k.length === n + 1, pending: !!last?.classList.contains('pending'),
+      focus: document.activeElement?.matches?.('[data-new-item]') && last.contains(document.activeElement) };
+  }, before);
+  ok(atOnce.count && atOnce.pending && atOnce.focus, 'adding a checklist shows it at once, the cursor in its item field', JSON.stringify(atOnce));
+  await p.keyboard.type('Typed before saved');
+  await p.keyboard.press('Enter');
+  await p.waitForFunction(() => !document.querySelector('#cm-checklists .cm-checklist.pending') && !window.app.modal.itemOps.length, { timeout: 10000 }).catch(() => {});
+  const savedList = await p.evaluate(async (bid, cid) => {
+    const c = (await window.app.api.call('list_boards')).boards.find((b) => b.id === bid).cards.find((x) => x.id === cid);
+    const k = c.checklists[c.checklists.length - 1];
+    return { real: !String(k.id).startsWith('tmp'), items: k.items.map((t) => t.text), focus: document.activeElement?.matches?.('[data-new-item]') };
+  }, setup.boardId, openId);
+  ok(savedList.real && savedList.items.join() === 'Typed before saved' && savedList.focus,
+    'then it is saved, the item typed meanwhile in it, and the cursor stays for the next item', JSON.stringify(savedList));
   await p.keyboard.press('Escape');
   await sleep(300);
 
@@ -841,12 +884,13 @@ const WATCH_LOGIN = () => {
   await p.waitForFunction(() => /waiting/.test(document.getElementById('conn-text')?.textContent || ''), { timeout: 15000 }).catch(() => {});
   const waitState = await p.evaluate(() => ({
     bar: document.getElementById('conn-text')?.textContent || '',
+    barH: Math.round(document.getElementById('conn-banner').getBoundingClientRect().height),
     shown: [...document.querySelectorAll('#lists .card')].some((c) => /Added offline/.test(c.textContent)),
     title: [...document.querySelectorAll('#lists .card')].some((c) => /Renamed offline/.test(c.textContent)),
     unsent: window.app.api.unsent,
   }));
   ok(waitState.shown && waitState.title && waitState.unsent >= 2, 'offline: the new card and the new title stay on screen, the writes wait', JSON.stringify(waitState));
-  ok(/2 changes are waiting/.test(waitState.bar), `the red bar says how many wait (${waitState.bar})`);
+  ok(/2 changes waiting/.test(waitState.bar) && waitState.barH <= 30, `the red bar says how many wait, on one thin line (${waitState.bar}, ${waitState.barH}px)`);
   await p.setOfflineMode(false);
   await p.evaluate(() => window.app.store.pollNow());
   await p.waitForFunction(() => window.app.api.unsent === 0, { timeout: 40000 }).catch(() => {});

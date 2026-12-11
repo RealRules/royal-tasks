@@ -618,25 +618,27 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   .cm-calname > label { flex: 1; min-width: 0; }
   .cm-calname-note { flex-basis: 100%; }
 
-  /* No connection to the server: a bar nobody can miss, under the header. */
+  /* No connection to the server: a thin red line under the header, one line
+     of short text (the full explanation is its tooltip), never wrapping. */
   .conn-banner {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px 16px;
+    gap: 8px;
+    padding: 3px 12px;
     background: var(--danger);
     color: #fff;
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 600;
-    line-height: 1.35;
+    line-height: 1.3;
     animation: conn-in .25s ease-out;
     z-index: 30;
   }
+  .conn-banner > #conn-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .conn-banner[hidden] { display: none; }
   .conn-banner.ok { background: var(--ok); }
-  .conn-icon { font-size: 16px; }
+  .conn-icon { font-size: 13px; }
   .conn-banner.ok .conn-icon { visibility: hidden; }
-  .conn-retry { background: #fff; color: var(--danger); border-color: #fff; padding: 4px 10px; font-size: 13px; }
+  .conn-retry { background: #fff; color: var(--danger); border-color: #fff; padding: 1px 8px; min-height: 0; font-size: 12px; line-height: 1.4; }
   @keyframes conn-in { from { transform: translateY(-100%); opacity: 0; } to { transform: none; opacity: 1; } }
 
   /* An attachment: its name gets the row's width (a phone squeezed it to
@@ -892,17 +894,9 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     border-top-color: transparent;
     animation: card-saving-spin .7s linear infinite;
   }
-  .checklist-saving {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1.5px dashed var(--line-strong);
-    border-radius: var(--radius);
-    color: var(--muted);
-    font-size: 13px;
-    font-weight: 600;
-  }
+  /* A checklist made on screen and not saved yet: a little faint; its title
+     and Remove wait (its items can be typed already). */
+  .cm-checklist.pending > :first-child { opacity: .6; }
   .cm-cover { margin: -12px -20px 14px; overflow: hidden; border-radius: var(--r-lg) var(--r-lg) 0 0; }
   /* A user's picture, or their initials on a tint when there is none. */
   .avatar {
@@ -1162,6 +1156,11 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     cursor: grabbing;
   }
   .drag-layer.list { max-height: 70vh; }
+  /* Let go: on its way into its place it loses the lift (DragDrop.glideTo). */
+  .drag-layer.landing:not(.list) {
+    border-color: transparent;
+    box-shadow: var(--shadow-sm);
+  }
   /* A card in the hand stands out from those it passes over: a firm border
      in the accent, a soft ring of it around, and a deeper shadow. */
   .drag-layer:not(.list) {
@@ -1187,15 +1186,6 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     border-radius: var(--radius-card);
     background: color-mix(in oklab, var(--accent) 10%, transparent);
   }
-  /* A dropped card settles into its place: it comes down the last few pixels
-     with its lifted shadow and rests. Moved, never resized, so neither the
-     list nor the cards around it change size. */
-  .card.card-settle { animation: card-settle .3s cubic-bezier(.3, 1.3, .5, 1); }
-  @keyframes card-settle {
-    from { translate: 0 -6px; box-shadow: var(--shadow-lg); }
-    to { translate: 0 0; }
-  }
-
   /* Where a dragged list will land. Lightweight: it moves during the drag
      instead of the list itself, so the board is not reflowed on every
      dragover event. */

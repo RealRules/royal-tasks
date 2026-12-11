@@ -480,6 +480,7 @@ class KanbanApp {
       bar.classList.remove("ok");
       this.connReason = reason;
       text.textContent = this.connText();
+      bar.title = this.connTitle();
       document.getElementById("conn-retry").hidden = false;
       return;
     }
@@ -487,18 +488,30 @@ class KanbanApp {
     this.connLost = false;
     bar.classList.add("ok");
     const sending = this.api.waiting ? this.api.unsent : 0;
-    text.textContent = sending ? `Connected again. Sending ${sending} saved change${sending === 1 ? "" : "s"}…` : "Connected again.";
+    text.textContent = sending ? `Back online · sending ${sending} change${sending === 1 ? "" : "s"}…` : "Back online";
+    bar.title = "";
     document.getElementById("conn-retry").hidden = true;
     this.connHideTimer = setTimeout(() => { bar.hidden = true; bar.classList.remove("ok"); }, 2500);
   }
 
-  /** What the red bar says: offline or no answer, and how many changes wait. */
+  /**
+   * What the red bar says, in one short line (offline or no answer, and how
+   * many changes wait); the full explanation is its tooltip (connTitle).
+   */
   connText() {
     const n = this.api.waiting ? this.api.unsent : 0;
+    const what = this.connReason === "offline" ? "Offline" : "No connection";
+    if (n) return `${what} · ${n} change${n === 1 ? "" : "s"} waiting`;
+    return this.api.opLog ? `${what} · changes will wait` : `${what} · changes can't be saved`;
+  }
+
+  connTitle() {
+    const n = this.api.waiting ? this.api.unsent : 0;
+    const where = this.connReason === "offline" ? "You are offline." : "The server cannot be reached; trying again every few seconds.";
     const kept = n
-      ? ` ${n} change${n === 1 ? " is" : "s are"} waiting and will be sent when it is back: keep this page open.`
-      : this.api.opLog ? " Changes you make wait and are sent when it is back (keep this page open)." : " Changes cannot be saved until it is back.";
-    return (this.connReason === "offline" ? "You are offline." : "No connection to the server; trying again every few seconds.") + kept;
+      ? ` ${n} change${n === 1 ? " is" : "s are"} waiting and will be sent when the connection is back. Keep this page open.`
+      : this.api.opLog ? " Changes you make wait and are sent when the connection is back (keep this page open)." : " Changes cannot be saved until the connection is back.";
+    return where + kept;
   }
 
   /**
@@ -509,8 +522,8 @@ class KanbanApp {
   bindPending() {
     this.api.onPending = (n) => {
       const text = document.getElementById("conn-text");
-      if (text && this.connLost) text.textContent = this.connText();
-      if (text && !this.connLost && n === 0 && document.getElementById("conn-banner")?.classList.contains("ok")) text.textContent = "Connected again. All changes are saved.";
+      if (text && this.connLost) { text.textContent = this.connText(); text.parentElement.title = this.connTitle(); }
+      if (text && !this.connLost && n === 0 && document.getElementById("conn-banner")?.classList.contains("ok")) text.textContent = "Back online · all changes saved";
     };
     window.addEventListener("beforeunload", (e) => {
       if (this.api.waiting > 0) { e.preventDefault(); e.returnValue = ""; }
