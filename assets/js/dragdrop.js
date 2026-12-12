@@ -217,6 +217,7 @@ class DragDrop {
       this.clearMarker();
       document.querySelectorAll(".list.drop-target").forEach((l) => l.classList.remove("drop-target"));
       this.dragCard = null;
+      this.app.afterDrag?.();
     });
   }
 
@@ -325,6 +326,7 @@ class DragDrop {
       this.dragListId = null;
       this.listDrag = null;
       this.listPlaceholderEl?.remove();
+      this.app.afterDrag?.();
     });
   }
 
@@ -426,8 +428,21 @@ class DragDrop {
     const els = [...bodyEl.querySelectorAll(".card:not(.dragging)")];
     return els.find((el) => {
       const r = el.getBoundingClientRect();
-      return y < r.top + r.height / 2;
+      // Where the card is, not where it is drawn while it slides aside
+      // (slideCards): measured mid-slide, the slot flipped back and forth
+      // under a still finger and the cards flickered.
+      return y < r.top - DragDrop.slideOffset(el) + r.height / 2;
     }) || null;
+  }
+
+  /** How far a card is drawn from its place by a running slide (its translateY). */
+  static slideOffset(el) {
+    if (!el._slide || el._slide.playState !== "running") return 0;
+    const t = getComputedStyle(el).transform;
+    const m = /matrix(3d)?\(([^)]+)\)/.exec(t);
+    if (!m) return 0;
+    const v = m[2].split(",").map(Number);
+    return m[1] ? v[13] || 0 : v[5] || 0;
   }
   ensureMarker() {
     if (!this.marker) {

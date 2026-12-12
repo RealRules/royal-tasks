@@ -774,6 +774,12 @@ const WATCH_LOGIN = () => {
     hidden: ['#cm-labels', '#cm-people', '#cm-due-row', '#cm-checklist-head'].map((s) => document.querySelector(s).hidden),
   }));
   ok(head.list === bare.list, `the first line names the card's board and list (${head.list})`);
+  const headLook = await p.evaluate(() => ({
+    bold: Number(getComputedStyle(document.querySelector('#cm-listname .cm-boardname')).fontWeight),
+    gap: Math.round(document.getElementById('cm-title').getBoundingClientRect().top - document.querySelector('.cm-head').getBoundingClientRect().bottom),
+  }));
+  ok(headLook.bold >= 700, `the board's name is bold (${headLook.bold})`);
+  ok(headLook.gap >= 3, `the title box keeps clear of the line above it (${headLook.gap}px), so its focus ring shows whole`);
   ok(head.order[0] < head.order[1] && head.order[1] < head.order[2], 'list name, then tick and title, then the buttons');
   ok(JSON.stringify(await rowOf()) === JSON.stringify(['Labels', 'People', 'Date', 'Checklist', 'Attach']) && head.hidden.every(Boolean),
     'a bare card: Labels, People, Date, Checklist and Attach as buttons, none of their lines shown', JSON.stringify(await rowOf()));
@@ -912,6 +918,71 @@ const WATCH_LOGIN = () => {
     return r;
   });
   ok(vv.vh === `${vv.inner}px` && vv.h === vv.inner, 'dialogs take the height of the visible part of the screen', JSON.stringify(vv));
+
+  console.log('News arriving mid-drag');
+  // A board update (a poll) while a card is in the hand: the board is not
+  // drawn again (that flashed it, and put the dragged card back in its list
+  // under the copy in the hand); it comes in once the card is down.
+  const midDrag = await p.evaluate(async (bid) => {
+    const app = window.app, store = app.store, frame = () => new Promise((r) => requestAnimationFrame(r));
+    const src = document.querySelector('#lists .card[data-card-id]:not([data-card-id^="tmp_"])');
+    const id = src.dataset.cardId;
+    const listsEl = document.getElementById('lists');
+    const firstList = listsEl.querySelector('.list');
+    const r = src.getBoundingClientRect();
+    const dt = new DataTransfer();
+    src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.x + 5, clientY: r.y + 5 }));
+    await frame(); await frame();
+    // Someone else renames another card meanwhile; the poll brings it.
+    const other = store.boards.find((b) => b.id === bid).cards.find((c) => c.id !== id && !c.archived && !String(c.id).startsWith('tmp_'));
+    const copy = JSON.parse(JSON.stringify(store.boards.find((b) => b.id === bid)));
+    copy.version += 1;
+    copy.cards.find((c) => c.id === other.id).title = 'Renamed while dragging';
+    store.setBoards(store.boards.map((b) => (b.id === bid ? copy : b)), store.version);
+    await frame();
+    const during = {
+      sameLists: listsEl.querySelector('.list') === firstList,
+      shownOnce: document.querySelectorAll(`#lists .card[data-card-id="${id}"]:not(.drag-source)`).length === 0,
+      notYet: ![...document.querySelectorAll('#lists .card')].some((c) => /Renamed while dragging/.test(c.textContent)),
+    };
+    src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    await frame();
+    const after = [...document.querySelectorAll('#lists .card')].some((c) => /Renamed while dragging/.test(c.textContent));
+    return { during, after };
+  }, setup.boardId);
+  ok(midDrag.during.sameLists && midDrag.during.shownOnce && midDrag.during.notYet,
+    'mid-drag the board is not drawn again: no flash, the dragged card not shown twice', JSON.stringify(midDrag.during));
+  ok(midDrag.after, 'the news shows once the drag has ended');
+
+  // Checklist items slide aside as one is dragged past them.
+  const slideCard = await p.evaluate(async (bid) => {
+    const app = window.app, b = app.store.boards.find((x) => x.id === bid);
+    let d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'Sliding items' });
+    const cid = d.card.id;
+    d = await app.api.call('add_checklist', { boardId: bid, cardId: cid, title: 'Order' });
+    const kid = d.board.cards.find((c) => c.id === cid).checklists[0].id;
+    for (const t of ['one', 'two', 'three', 'four']) d = await app.api.call('add_item', { boardId: bid, cardId: cid, checklistId: kid, text: t });
+    app.store.updateBoardInPlace(d.board);
+    return cid;
+  }, setup.boardId);
+  await sleep(300);
+  await p.click(`#lists .card[data-card-id="${slideCard}"] .card-title`);
+  await p.waitForSelector('#card-modal [data-drag-item]');
+  await sleep(400);
+  const grips = await p.$$('#cm-checklists [data-drag-item]');
+  const g0 = await grips[0].boundingBox();
+  const rows = await p.$$eval('#cm-checklists .check-item', (els) => els.map((e) => { const r = e.getBoundingClientRect(); return { y: r.y, h: r.height }; }));
+  await p.mouse.move(g0.x + g0.width / 2, g0.y + g0.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(g0.x + g0.width / 2, rows[2].y + rows[2].h * 0.75, { steps: 6 });
+  const itemsSliding = await p.evaluate(() => [...document.querySelectorAll('#cm-checklists .check-item')].some((r) => r.getAnimations().length > 0));
+  await p.mouse.up();
+  await sleep(500);
+  ok(itemsSliding, 'checklist items slide aside as one is dragged past them');
+  const order = await p.$$eval('#cm-checklists .check-item', (els) => els.map((e) => (e.querySelector('.rk-linkify')?.textContent || '').trim()));
+  ok(order[0] !== 'one', `and the dragged item lands lower down (${order.join(', ')})`);
+  await p.keyboard.press('Escape');
+  await sleep(300);
 
   console.log('A deleted card stays gone');
   // A poll sent just before the delete, answered just after it, carries the

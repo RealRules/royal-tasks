@@ -347,9 +347,26 @@ class KanbanApp {
    * (a list added or removed), or while a drag is in progress, since the DOM is
    * then mid-manoeuvre and not a representation of the model.
    */
+  /**
+   * A drag has ended: bring in what arrived while it was going on. Not while
+   * the move it made is still on its way (the store does not have it yet, so
+   * drawing it would put the card back for a moment): moveCard and moveList
+   * call this again once the server has the move.
+   */
+  afterDrag() {
+    if (!this.syncAfterDrag || this.drag.dragCard || this.drag.dragListId) return;
+    if (this.store.holds.get(this.store.activeBoardId) > 0) return;
+    this.syncAfterDrag = false;
+    this.syncBoard();
+  }
+
   syncBoard() {
     const board = this.store.activeBoard;
-    if (!board || this.drag.dragCard || this.drag.dragListId) { this.render(); return; }
+    if (!board) { this.render(); return; }
+    // Mid-drag the board is not drawn again: a redraw (a poll's news) flashed
+    // the screen and put the dragged card back in its list under the copy in
+    // the hand. The news waits until the card is down (afterDrag).
+    if (this.drag.dragCard || this.drag.dragListId) { this.syncAfterDrag = true; return; }
     // The colour scheme, title, background and header are drawn by render()
     // only; patching the lists would leave a new scheme unseen.
     if (this.boardSig(board) !== this.lastBoardSig) { this.render(); return; }
@@ -1898,6 +1915,7 @@ class KanbanApp {
       // Roll back to server state.
       try { await this.store.refresh(); } catch { this.store.version = 0; /* offline: the next poll fetches all */ }
     }
+    this.afterDrag(); // news that came during the drag, now the move is in
   }
   async moveList(boardId, listId, toIndex) {
     const release = this.store.hold(boardId);
@@ -1910,6 +1928,7 @@ class KanbanApp {
       this.store.version = 0;
       this.toast(e.message, true);
     }
+    this.afterDrag();
   }
 
   // ---------- share ----------

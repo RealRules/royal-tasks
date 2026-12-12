@@ -580,7 +580,12 @@ class CardModal {
     if (!el || !card) return;
     const list = (this.board?.lists || []).find((l) => l.id === card.listId);
     const where = [this.board?.title, list?.title].filter(Boolean).join(": ");
-    el.textContent = where + (card.archived ? " · archived" : "");
+    // The board's name in bold, then the list's.
+    const b = document.createElement("strong");
+    b.className = "cm-boardname";
+    b.textContent = this.board?.title || "";
+    const rest = (list?.title ? (b.textContent ? ": " : "") + list.title : "") + (card.archived ? " · archived" : "");
+    el.replaceChildren(...(b.textContent ? [b] : []), document.createTextNode(rest));
     el.title = where;
   }
 
@@ -2817,18 +2822,36 @@ class CardModal {
       follow(ev.clientX, ev.clientY);
       place(ev.clientX, ev.clientY);
     };
+    // The other items make room by sliding, as cards do on the board
+    // (measured where they are, then each eases from where it was).
+    const slide = (change) => {
+      const rows = [...lists.querySelectorAll(".check-item")].filter((r) => r !== row)
+        .map((r) => [r, r.getBoundingClientRect().top]);
+      change();
+      for (const [r, before] of rows) {
+        const dy = before - r.getBoundingClientRect().top;
+        if (Math.abs(dy) < 1) continue;
+        r._slide?.cancel();
+        r._slide = r.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+          { duration: 180, easing: "cubic-bezier(.2, .8, .2, 1)" });
+      }
+    };
     const place = (x, y) => {
       const el = document.elementFromPoint(x, y);
       const over = el?.closest?.("#cm-checklists .check-item");
       if (over && over !== row) {
         const r = over.getBoundingClientRect();
-        over.parentElement.insertBefore(row, y < r.top + r.height / 2 ? over : over.nextSibling);
+        // Where the item is, not where it is drawn while it slides.
+        const mid = r.top - DragDrop.slideOffset(over) + r.height / 2;
+        const before = y < mid ? over : over.nextSibling;
+        if (before === row || (before === row.nextSibling && over.parentElement === row.parentElement)) return;
+        slide(() => over.parentElement.insertBefore(row, before));
         return;
       }
       // Over a checklist but not over an item (its title, or an empty list):
       // to the end of that checklist.
       const box = el?.closest?.("#cm-checklists .cm-checklist")?.querySelector("[data-items]");
-      if (box && !over && box !== row.parentElement) box.appendChild(row);
+      if (box && !over && box !== row.parentElement) slide(() => box.appendChild(row));
     };
     const end = async () => {
       cancelAnimationFrame(raf);

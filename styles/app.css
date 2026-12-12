@@ -824,6 +824,13 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
     padding: 12px 20px 6px;
     background: var(--card);
   }
+  /* The title box keeps clear of that line, which is drawn over what passes
+     under it: the box's focus ring reached up under it (the top of the box
+     looked cut off while renaming), and a field scrolled into view (a
+     phone's keyboard opening) stopped behind it. */
+  .cm-titlerow { padding-top: 4px; }
+  .cm-boardname { font-weight: 800; color: var(--ink); }
+  .modal-card.cm-card { scroll-padding-top: 64px; }
   /* The card dialog's first line: the list the card is in, small and grey. */
   .cm-listname {
     font-size: 13px;
