@@ -97,7 +97,7 @@ Checklists: Add, track, and complete sub-tasks within any card. A progress indic
 Cards have a main description, comments, and optional finish date. A card on the board is compact: the tick, the title, the 🌐 of a card that links somewhere and the finish date share the first line; labels, badges (description, checklist, comments, attachments) and people share one line under it (`buildCardEl`), wrapping only when they must.
 Cards can be archived and deleted with confirmations. Every board has an archive button showing previous archived cards, and the archive can be emptied in one go (`empty_archive`, after two confirmations). A list's ⋯ menu archives all its cards, and deleting a list asks twice.
 Minimize repaint when added or moving cards: add and move update the DOM in place (optimistic), the server call confirms silently, and a failure rolls back. Checklist items the same: adding, moving and deleting one is an op (`CardModal.queueItemOp`) shown at once and applied over every newer copy of the board until the server has it (`applyItemOps`); the ops go to the server one at a time, in order, each with the item's id as it is by then (a new item's real id, a moved item's new one); a poll does not replace a board with ops on their way (`Store.heldBoards`); a failed op reloads the boards. The field for the next item is drawn again with the checklists (when an item is added, and again when the server has it) and gets its focus back without its focus ring fading in (`CardModal.focusQuietly`), which flashed the box on every save. A new item not yet saved is shown faint and cannot be ticked or edited. A new item scrolls into view with the field below it, measured against the visible part of the screen, so on a phone it stays above the keyboard, also when the keyboard opens or changes height (`CardModal.revealNewItem`). An item emptied and confirmed (Enter or its ✓) is deleted; one left empty by clicking elsewhere keeps its text. A dragged item is held like a card: a lifted copy (not tilted) follows the pointer from where it was grabbed (`.item-drag-layer`), its row stays in the list as a dashed gap where it would land, the other items slide aside to make room (as cards do), the cursor is a closed hand throughout, and on release the copy glides into the gap. The drag takes the row as it is on screen when it starts (found again by the item's id): a hold or the first pixels of a mouse drag take a moment, and a redraw in between (a save, a poll) left the pressed row off the page, which showed the copy in the top left corner one word per line and dropped a second row for the item into the list.
-The card dialog only opens for a card the board holds; one still being saved says so instead. Closing always works: a save that fails while closing is logged and the dialog closes anyway, and a dialog left on screen without a card closes too (it once stayed open with nothing able to close it). Its first line says where the card is, "Board: List" (small, dark grey, the board's name bold, `CardModal.paintListName`), with ⋯ and ✕; it stays at the top while a long card scrolls (`.cm-head`), and what is under it keeps clear: the title row has a little room above (the box's focus ring went under the line), and a field scrolled into view stops below it (`scroll-padding-top`). Under it the tick and the title, its first line centred on the tick; under that a row of buttons for what the card does not use yet: Labels, People, Date, Checklist, Attach (`#cm-actions`). Each moves to a line of its own once used, the button itself with it (`CardModal.layoutSections`): the label chips with Labels, the people with People, the date field (Date opens it, with the browser's picker), the checklists with "+ Checklist" on their header, the files with "Attach files" on theirs; emptied again, it goes back to the row (a menu that is open moves when it closes). The order down the dialog: description, checklists, comments, attachments. Long text (a web address) wraps inside the description, a checklist item and a comment rather than making the dialog wider than the screen. A comment being deleted is faint with a spinner until it is gone. A title (or description) changed there shows on the card on the board at once, before the server has it (`CardModal.saveFields`, holding the board meanwhile); a failure puts the old text back. The title there wraps onto as many lines as it needs (a textarea that grows, `CardModal.fitTitle`, at most 40% of the screen); it is still one line of text: Enter closes the card, and a pasted line break becomes a space. A comment is posted with Enter (Shift+Enter for a new line) or the box's ✓; there is no Post button, and while it is sent the box is faint with a spinner and keeps its text until the server has it.
+The card dialog only opens for a card the board holds; one still being saved says so instead. Closing always works: a save that fails while closing is logged and the dialog closes anyway, and a dialog left on screen without a card closes too (it once stayed open with nothing able to close it). Its first line says where the card is, "Board: List" (small, dark grey, the board's name bold, `CardModal.paintListName`), with ⋯ and ✕; it stays at the top while a long card scrolls (`.cm-head`), and what is under it keeps clear: the title row has a little room above (the box's focus ring went under the line), and a field scrolled into view stops below it (`scroll-padding-top`). Under it the tick and the title, its first line centred on the tick; under that a row of buttons for what the card does not use yet: Labels, People, Date, Checklist, Attach (`#cm-actions`). Each moves to a line of its own once used, the button itself with it (`CardModal.layoutSections`): the label chips with Labels, the people with People, the date field (Date opens it, with the browser's picker), the checklists with "+ Checklist" on their header, the files with "Attach files" on theirs; emptied again, it goes back to the row (a menu that is open moves when it closes). The order down the dialog: description, checklists, comments, attachments. A file added slides into the list (`refreshAttachments({ arrived })`); a file removed goes at once, after the confirmation, before the server has it: its row slides out and folds away, the card on the board loses it (and its title image, if it was that), and a failure puts it back (`CardModal.deleteAttachment`, holding the board meanwhile). Neither redraws the board behind the dialog, only the card's face (`refreshCardFace`); a full redraw flashed it. Long text (a web address) wraps inside the description, a checklist item and a comment rather than making the dialog wider than the screen. A comment being deleted is faint with a spinner until it is gone. A title (or description) changed there shows on the card on the board at once, before the server has it (`CardModal.saveFields`, holding the board meanwhile); a failure puts the old text back. The title there wraps onto as many lines as it needs (a textarea that grows, `CardModal.fitTitle`, at most 40% of the screen); it is still one line of text: Enter closes the card, and a pasted line break becomes a space. A comment is posted with Enter (Shift+Enter for a new line) or the box's ✓; there is no Post button, and while it is sent the box is faint with a spinner and keeps its text until the server has it.
 A card moves to another board from its ⋯ menu ("Move to another board…", `move_card_to_board`): a small dialog offers the boards the user can edit and their lists, and the card goes to the top of the chosen list with its checklists, comments, activity and files; labels go across where the other board has the same one (name and colour, else name), people where they are on that board, the title image with its file. While it moves, a progress toast names each step (copying, each file with its upload percentage, removing the original) and the card on the board is faint with a spinner (`.card-moving`); a failure puts it back. A toast then offers to open the other board.
 With an end-to-end board on either side (both must be unlocked; a locked one is listed but cannot be chosen), the browser does what the server cannot (`CardModal.moveToBoard`, `finishMove`): it sends every text of the card as it is to be stored on the other board, sealed for it by `RKE2E.sealMove` when that board is end-to-end, and the other board's label ids (`matchLabels`); the server makes the copy from that text only; the browser then uploads each file again to the new card (decrypted from the old board, encrypted for the new one where it is end-to-end), sets the title image, and only then deletes the original. Moving off an end-to-end board onto an ordinary one makes the card readable to the server: the dialog says so in red and its button reads "Move and decrypt".
 An open card keeps the keyboard focus: when the window comes back (or the dialog is redrawn) and the element that had it is gone, the card takes it (`CardModal.reclaimFocus`); a field that still has it keeps it.
@@ -381,7 +381,19 @@ handles encryption itself.
   a returning visitor is unlocked without re-entering the password. The key
   is kept per user (`board:<userId>:<boardId>`, `RKE2E.deviceSlot`) and
   signing out forgets that user's keys (`forgetDevice`), so the next person
-  on the same browser does not find those boards unlocked.
+  on the same browser does not find those boards unlocked; so does being
+  signed out by the server (`onSignedOut`). Signed in without "Keep me
+  signed in", no board key is kept on the device at all
+  (`ApiClient.remembered`, from `me`/`login`): each page asks again.
+- The wrapped key is replaced only as the browser last saw it
+  (`save_board_key`, a compare-and-swap in one statement,
+  `MysqlStorage::saveBoardKey`): a first setup sends `expectSalt: ""` and
+  is refused once the board has a key; a new password sends the salt of the
+  key it unlocked (asked for first after a device unlock) and is refused if
+  that is no longer the stored one. A key write does not move the board
+  version, so the version claim could not protect it: two "Encrypt board"
+  runs at once stored one random key and sealed the content with the other,
+  and the board was lost, recovery key included.
 - The share dialog asks for a board's password only when this device has
   no key for it: a board that looks locked is first tried with the
   remembered key ("Opening…", once per board), because a share launches the
@@ -419,7 +431,11 @@ These hold today and must not regress:
   GIF or WebP, checked by name and by content (`BoardService::BACKGROUND_TYPES`,
   `Uploads::isRasterImage`), and `api/file.php` serves it with a sandbox CSP;
   any other stored type goes as a download. An SVG on our origin is a page
-  that runs script: never serve one inline. Encrypted attachments are the one
+  that runs script: never serve one inline. A background upload shares the
+  attachments' limit (120 an hour per user) and keeps only its first file;
+  a file stored by a request that is then refused (an unknown card, the
+  attachment limit, a conflict) is deleted again unless a row took it
+  (`rk_forget_files_on_failure`), rather than left on disk unseen. Encrypted attachments are the one
   exception: they arrive as `application/octet-stream` and are stored as `.enc`
   because there is nothing to sniff; only an existing encrypted board may take
   that path (`isBoardEncrypted` is the gate).
@@ -436,8 +452,9 @@ These hold today and must not regress:
   version the client claims is not checked for them, and a conflict (another
   write in the same instant) is retried once by `ApiClient.send()`. The claim
   is checked, and a stale one refused, where a stale view would do harm:
-  `seal_board_content`, `save_board_key` and `save_labels`
-  (`api/index.php`, `ApiClient.CLAIM_CHECKED`); there a client cannot name a
+  `seal_board_content` and `save_labels`
+  (`api/index.php`, `ApiClient.CLAIM_CHECKED`; the board key has its own
+  compare-and-swap, see End-to-end encryption); there a client cannot name a
   future version and slip a stale document past a concurrent change.
   A list id from a request must be one of the board's (`requireList`). The client stamps the version it last saw
   and `ApiClient` learns versions from responses, so call sites cannot forget.
@@ -468,13 +485,30 @@ These hold today and must not regress:
   password links go, so a stolen session must not be able to move it), and an
   address belongs to one account only. Sign-in is limited per account and
   address (8 in 15 minutes) and per account from anywhere (40), so a stranger
-  cannot lock the owner out with a few tries. "Forgot your password?" sends its
+  cannot lock the owner out with a few tries, and per address (25). The
+  account's tries are counted against its id, not the name as typed, and a
+  name that is not `a-z 0-9 _ -` (as every account's is) is not looked up:
+  the database compares names ignoring accents and width, so `ädmin` and a
+  full-width `Ａdmin` found `admin`, each spelling with tries of its own.
+  A successful sign-in clears that account's counters and gives back its own
+  try at the address, but never clears the address's: any account's
+  sign-in did, which reset the budget for guessing someone else's password.
+- A user's row is written column by column (`updateUser`): a profile,
+  picture, password or administrator change writes only what it changes.
+  The whole row, saved from what a request read at its start, put back
+  whatever another request changed meanwhile: an account kept sending
+  profile requests could undo an administrator's password reset or demotion. "Forgot your password?" sends its
   email after the answer has gone (fastcgi_finish_request), so the time it
   takes does not tell whether the account exists. Imported comments keep their
   author's name marked "(imported)".
 - The service worker takes a share only as a top-level navigation (not from
   a frame another site posts into), at most 64 MB, and keeps at most a few
-  pending shares for an hour.
+  pending shares for an hour; the app deletes every one but the share it
+  opens when it starts (`pruneSwShares`). A top-level form from another
+  site that hides its referrer still reaches it (the worker cannot see
+  Sec-Fetch-Site, which the browser adds only on the way to the network):
+  such a share is offered in the dialog and goes nowhere unless the user
+  chooses a board and creates the card.
 - The client must not replay a pending action after the session identity
   changes. A response for another account than the page's is not adopted:
   `ApiClient.send()` checks the user before taking a token, then refuses
@@ -624,7 +658,12 @@ These hold today and must not regress:
   the one that made the change; logout deletes the device's token; a mismatch
   deletes the token. Deleting a user cascades their tokens. The cookie is
   HttpOnly, SameSite=Lax, Secure on HTTPS, scoped by `Security::cookiePath()`,
-  and renewed for 400 days (the browser maximum) on use.
+  and renewed for 400 days (the browser maximum) on use. "Keep me signed in"
+  on the sign-in form (ticked by default, the choice kept per device) decides
+  whether a token is issued at all; unticked, the session cookie alone (gone
+  when the browser closes), noted in the session (`$_SESSION['remember']`)
+  so a password changed later does not issue one after all. Email links
+  (a new password, an invitation) sign in remembered.
 - Once installed, `install.php` does nothing for an anonymous visitor: migrate
   and self-delete require a signed-in administrator, **and** carry the same
   same-origin + CSRF check as the API (an admin on another site must not be able
@@ -707,7 +746,8 @@ These hold today and must not regress:
   user's id never replays or blocks another's write. A replayed answer
   carries a board only if that user can view it now (`canView`), with their
   role, and nothing else; the write itself is not run again. The id must be
-  32 hex characters, or it is ignored. A record left "running" by a request
+  32 hex characters, or it is ignored. An account that must change its
+  password gets no replay (the action refuses it as every action does). A record left "running" by a request
   that died is taken over after two minutes by one request only (a guarded
   UPDATE); records are pruned after two days, and deleting the user cascades
   them.

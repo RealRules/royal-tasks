@@ -14,9 +14,10 @@
     "start": "php -S 127.0.0.1:8080 -t . router.php",
     "test:api": "node tests/api.test.mjs",
     "test:ui": "node tests/ui.test.cjs",
-    "test": "npm run test:api && npm run test:ui && npm run test:share && npm run test:cards",
+    "test": "npm run test:api && npm run test:security && npm run test:ui && npm run test:share && npm run test:cards",
     "test:share": "node tests/share.test.cjs",
     "test:cards": "node tests/cards.test.cjs",
+    "test:security": "node tests/security.test.mjs",
     "vendor:sodium": "esbuild node_modules/libsodium-wrappers-sumo/dist/modules-sumo/libsodium-wrappers.js --bundle --minify --format=iife --global-name=sodium --platform=browser --external:node:fs --external:node:path --external:node:crypto --outfile=assets/vendor/sodium.js",
     "vendor:viewers": "node scripts/vendor.mjs",
     "release:zip": "node scripts/release.mjs"

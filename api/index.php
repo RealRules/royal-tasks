@@ -40,7 +40,7 @@ $boards = new BoardService($store);
 // checked, only that nothing was saved between this request's read and its
 // write. The claim still counts where a stale view would do harm: replacing
 // the board's content with ciphertext, its key, or its whole set of labels.
-$claimChecked = in_array($action, ['seal_board_content', 'save_board_key', 'save_labels'], true);
+$claimChecked = in_array($action, ['seal_board_content', 'save_labels'], true);
 $boards->expectBoardVersion(
     $claimChecked && array_key_exists('boardVersion', $in) && $in['boardVersion'] !== ''
         ? (int)$in['boardVersion']
@@ -60,7 +60,11 @@ Security::enforce($action);
 // still running, 425 so the browser asks again shortly. Ids are per user.
 $opId = (is_string($in['opId'] ?? null) && preg_match('/^[0-9a-f]{32}$/', $in['opId'])) ? $in['opId'] : '';
 if ($opId !== '' && !Security::isReadOnlyAction($action) && !in_array($action, ['login', 'logout'], true)
-    && $store->hasOpLog() && ($opUser = $auth->currentUser()) !== null) {
+    && $store->hasOpLog() && ($opUser = $auth->currentUser()) !== null
+    // An account whose password an administrator reset is refused by every
+    // action until it sets a new one; the shortcut must not answer it either
+    // (a replay carries a whole board). Without it the action refuses as usual.
+    && empty($opUser['mustChangePassword'])) {
     $claim = $store->claimOp((string)$opUser['id'], $opId);
     if ($claim === 'running') {
         Helpers::fail('That change is still being saved.', 425, ['opPending' => true]);
@@ -99,16 +103,46 @@ if ($opId !== '' && !Security::isReadOnlyAction($action) && !in_array($action, [
     };
 }
 
+/**
+ * Files stored by this request are deleted again if its answer is a refusal
+ * (an unknown card, the attachment limit, a conflict), unless a row took
+ * them after all. Before, every refused upload stayed on disk, unseen and
+ * beyond anyone's reach.
+ *
+ * @param list<array<string,mixed>> $records
+ * @param Closure(string):bool $inUse
+ */
+function rk_forget_files_on_failure(array $records, Closure $inUse): void
+{
+    $prev = Helpers::$beforeRespond;
+    Helpers::$beforeRespond = function ($data, int $status) use ($prev, $records, $inUse): void {
+        if ($status >= 300 || !is_array($data) || !($data['ok'] ?? false)) {
+            foreach ($records as $r) {
+                $stored = (string)($r['stored'] ?? '');
+                if ($stored !== '' && !$inUse($stored)) {
+                    Uploads::deleteStored($stored);
+                }
+            }
+        }
+        if ($prev !== null) {
+            $prev($data, $status);
+        }
+    };
+}
+
 try {
     switch ($action) {
         // ---- public ----
         case 'login': {
-            $u = $auth->login(Helpers::str($in, 'username'), (string)($in['password'] ?? ''));
+            // "Keep me signed in" (on unless the box was unticked).
+            $remember = !in_array($in['remember'] ?? true, [false, 0, '0', 'false'], true);
+            $u = $auth->login(Helpers::str($in, 'username'), (string)($in['password'] ?? ''), $remember);
             Helpers::json([
                 'ok' => true,
                 'user' => Helpers::sanitizeUser($u),
                 'csrfToken' => Security::csrfToken(),
                 'mustChangePassword' => !empty($u['mustChangePassword']),
+                'remembered' => $remember,
                 'opLog' => $store->hasOpLog(),
             ]);
         }
@@ -126,6 +160,9 @@ try {
                 'user' => $u ? Helpers::sanitizeUser($u) : null,
                 'csrfToken' => Security::csrfToken(),
                 'mustChangePassword' => $u ? !empty($u['mustChangePassword']) : false,
+                // Whether this sign-in stays (a remembered device); when not,
+                // the browser keeps no board keys on the device either.
+                'remembered' => $u ? $auth->remembered() : true,
                 'version' => $store->getVersion(),
                 'canForgot' => (new Accounts($store))->canForgot(),
                 // Writes sent again are done once (v17): the browser may
@@ -417,9 +454,9 @@ try {
                     Helpers::fail('That email address belongs to another account.', 409);
                 }
             }
-            $u['displayName'] = $name;
-            $u['email'] = $email;
-            $saved = $store->save('users', $u);
+            // Only these columns: a whole-row save could put back a password
+            // or role an administrator changed while this request ran.
+            $saved = $store->updateUser((string)$u['id'], ['displayName' => $name, 'email' => $email]) ?? $u;
             Helpers::json(['ok' => true, 'user' => Helpers::sanitizeUser($saved)]);
         }
         case 'upload_avatar': {
@@ -445,8 +482,7 @@ try {
             $bytes = (string)file_get_contents((string)$f['tmp_name']);
             $rec = Uploads::saveBytes($bytes, 'avatars', $ext);
             $old = (string)($u['avatar'] ?? '');
-            $u['avatar'] = $rec['stored'];
-            $saved = $store->save('users', $u);
+            $saved = $store->updateUser((string)$u['id'], ['avatar' => $rec['stored']]) ?? $u;
             if ($old !== '') {
                 Uploads::deleteStored($old);
             }
@@ -455,8 +491,7 @@ try {
         case 'remove_avatar': {
             $u = $auth->requireActiveUser();
             $old = (string)($u['avatar'] ?? '');
-            $u['avatar'] = '';
-            $saved = $store->save('users', $u);
+            $saved = $store->updateUser((string)$u['id'], ['avatar' => '']) ?? $u;
             if ($old !== '') {
                 Uploads::deleteStored($old);
             }
@@ -502,6 +537,7 @@ try {
             if (count($records) === 0) {
                 Helpers::fail('No file received.');
             }
+            rk_forget_files_on_failure($records, fn(string $stored): bool => $store->storedFileInUse($stored));
             $b = $boards->addAttachments($u, $boardId, $cardId, $records, $encrypted);
             Helpers::json(['ok' => true, 'board' => $b, 'version' => $store->getVersion()]);
         }
@@ -516,6 +552,10 @@ try {
             $u = $auth->requireActiveUser();
             $boardId = Helpers::str($in, 'boardId');
             $boards->editableBoard($u, $boardId); // permission check before touching disk
+            // The same budget as attachments: each is up to 12 MB on disk.
+            if ($store->throttle('upload', (string)$u['id'], 120, 3600) > 0) {
+                Helpers::fail('Upload limit reached. Try again shortly.', 429);
+            }
             if (empty($_FILES)) {
                 Helpers::fail('No image received.');
             }
@@ -533,6 +573,15 @@ try {
             if (count($records) === 0) {
                 Helpers::fail('No image received.');
             }
+            // A background is one picture: any further file in the request
+            // is deleted at once rather than left on disk unreferenced.
+            foreach (array_slice($records, 1) as $extra) {
+                Uploads::deleteStored((string)($extra['stored'] ?? ''));
+            }
+            $records = [$records[0]];
+            rk_forget_files_on_failure($records, function (string $stored) use ($store, $boardId): bool {
+                return (string)(($store->find('boards', $boardId) ?? [])['backgroundImage'] ?? '') === $stored;
+            });
             $b = $sealed
                 ? $boards->setSealedBackground($u, $boardId, $records[0])
                 : $boards->setBackground($u, $boardId, $records);
@@ -847,8 +896,12 @@ try {
             if (!$target) {
                 Helpers::fail('User not found.', 404);
             }
+            // Only what this request changes is written: a whole-row save put
+            // back whatever changed meanwhile (the user's own new password).
+            $changes = [];
             if (array_key_exists('displayName', $in) && trim((string)$in['displayName']) !== '') {
                 $target['displayName'] = mb_substr(trim((string)$in['displayName']), 0, 80);
+                $changes['displayName'] = $target['displayName'];
             }
             if (array_key_exists('role', $in)) {
                 $newRole = ((string)$in['role'] === 'admin') ? 'admin' : 'user';
@@ -861,6 +914,7 @@ try {
                     Helpers::fail('There must be at least one administrator.');
                 }
                 $target['role'] = $newRole;
+                $changes['role'] = $newRole;
             }
             if (array_key_exists('password', $in) && trim((string)$in['password']) !== '') {
                 AuthService::assertPasswordPolicy((string)$in['password'], (string)$target['username']);
@@ -868,9 +922,12 @@ try {
                 // An admin-set password is temporary by definition.
                 $target['mustChangePassword'] = true;
                 $target['passwordChangedAt'] = Helpers::now();
+                $changes['passwordHash'] = $target['passwordHash'];
+                $changes['mustChangePassword'] = true;
+                $changes['passwordChangedAt'] = $target['passwordChangedAt'];
             }
-            $store->save('users', $target);
-            Helpers::json(['ok' => true, 'user' => Helpers::sanitizeUser($target)]);
+            $saved = $changes ? ($store->updateUser((string)$target['id'], $changes) ?? $target) : $target;
+            Helpers::json(['ok' => true, 'user' => Helpers::sanitizeUser($saved)]);
         }
         case 'preview_delete_user': {
             // Read-only: what deleting this user would do to their boards, so

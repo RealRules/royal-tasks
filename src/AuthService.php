@@ -59,14 +59,25 @@ final class AuthService
      *
      * @return array<string,mixed>
      */
-    public function login(string $username, string $password): array
+    public function login(string $username, string $password, bool $remember = true): array
     {
         $username = strtolower(trim($username));
         $ip = Security::clientIp();
 
+        // Only a name an account can have (a-z 0-9 _ -, as every way of making
+        // one requires) is looked up. The database compares names ignoring
+        // accents and width, so `ädmin` or a full-width `Ａdmin` found the
+        // account `admin`, each spelling with tries of its own.
+        $match = preg_match('/^[a-z0-9_\-]{2,40}$/', $username) === 1
+            ? $this->store->findUserByUsername($username)   // one indexed row
+            : null;
+        // Tries count against the account itself when the name is one, so no
+        // spelling of it gets a budget of its own; otherwise against the name.
+        $subject = $match ? 'id:' . $match['id'] : 'name:' . $username;
+
         $waitIp = $this->store->throttle('login_ip', $ip, self::MAX_ATTEMPTS_PER_IP, self::WINDOW_SECONDS);
-        $waitUser = $this->store->throttle('login_user_ip', $username . '|' . $ip, self::MAX_ATTEMPTS_PER_ACCOUNT, self::WINDOW_SECONDS);
-        $waitAll = $this->store->throttle('login_user', $username, self::MAX_ATTEMPTS_PER_ACCOUNT_ANYWHERE, self::WINDOW_SECONDS);
+        $waitUser = $this->store->throttle('login_user_ip', $subject . '|' . $ip, self::MAX_ATTEMPTS_PER_ACCOUNT, self::WINDOW_SECONDS);
+        $waitAll = $this->store->throttle('login_user', $subject, self::MAX_ATTEMPTS_PER_ACCOUNT_ANYWHERE, self::WINDOW_SECONDS);
         $wait = max($waitIp, $waitUser, $waitAll);
         if ($wait > 0) {
             throw new RuntimeException(
@@ -74,9 +85,6 @@ final class AuthService
                 429
             );
         }
-
-        // One indexed row rather than every account in the system.
-        $match = $this->store->findUserByUsername($username);
 
         // Always spend time on a hash so a missing account and a wrong
         // password take the same path — no timing-based user enumeration.
@@ -87,10 +95,16 @@ final class AuthService
             throw new RuntimeException('Invalid credentials.', 401);
         }
 
-        $this->store->clearThrottle('login_user', $username);
-        $this->store->clearThrottle('login_ip', $ip);
+        // This account's counters are cleared. The address's is not: a sign-in
+        // to any account (one's own) used to clear it, and so reset the budget
+        // for guessing someone else's password from there. This sign-in's own
+        // try is given back, so many people signing in from one office
+        // address do not use it up.
+        $this->store->clearThrottle('login_user', $subject);
+        $this->store->clearThrottle('login_user_ip', $subject . '|' . $ip);
+        $this->store->refundThrottle('login_ip', $ip);
 
-        $this->signIn($match);
+        $this->signIn($match, $remember);
         return $match;
     }
 
@@ -98,16 +112,29 @@ final class AuthService
      * Start a signed-in session for a user whose identity is already proven:
      * by password (login), or by a one-time email link (a new password, an
      * accepted invitation). A new session id, so a fixated one is worthless,
-     * a new CSRF token, and a remembered device.
+     * a new CSRF token, and a remembered device, unless the person chose not
+     * to stay signed in ("Keep me signed in" unticked, on a computer that is
+     * not theirs): then the session cookie alone, gone when the browser
+     * closes. The choice is kept in the session, so a password changed later
+     * does not make the device remembered after all.
      */
-    public function signIn(array $user): void
+    public function signIn(array $user, bool $remember = true): void
     {
         session_regenerate_id(true);
         $_SESSION['uid'] = $user['id'];
         $_SESSION['pwstamp'] = self::passwordStamp($user);
+        $_SESSION['remember'] = $remember;
         Security::rotateCsrfToken();
         $this->forgetDevice();
-        $this->remember($user);
+        if ($remember) {
+            $this->remember($user);
+        }
+    }
+
+    /** Whether this session stays signed in on this device (a remembered device). */
+    public function remembered(): bool
+    {
+        return (bool)($_SESSION['remember'] ?? true);
     }
 
     public function logout(): void
@@ -132,7 +159,13 @@ final class AuthService
         $user['passwordHash'] = password_hash($next, PASSWORD_DEFAULT);
         $user['mustChangePassword'] = false;
         $user['passwordChangedAt'] = Helpers::now();
-        $this->store->save('users', $user);
+        // The password columns only: a whole-row save could put back a role
+        // an administrator changed while this request ran.
+        $this->store->updateUser((string)$user['id'], [
+            'passwordHash' => $user['passwordHash'],
+            'mustChangePassword' => false,
+            'passwordChangedAt' => $user['passwordChangedAt'],
+        ]);
         // Keep this session valid, drop every other one. The remembered
         // devices were issued under the old password, so they stop working;
         // this device gets a new one.
@@ -140,7 +173,9 @@ final class AuthService
         session_regenerate_id(true);
         Security::rotateCsrfToken();
         $this->forgetDevice();
-        $this->remember($user);
+        if ($this->remembered()) {
+            $this->remember($user);
+        }
         return $user;
     }
 
@@ -217,6 +252,7 @@ final class AuthService
         session_regenerate_id(true);
         $_SESSION['uid'] = $user['id'];
         $_SESSION['pwstamp'] = self::passwordStamp($user);
+        $_SESSION['remember'] = true;
         Security::rotateCsrfToken();
         if (time() - $row['lastUsedAt'] > self::REMEMBER_TOUCH_SECONDS) {
             $expires = time() + self::REMEMBER_SECONDS;

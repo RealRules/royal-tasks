@@ -43,8 +43,11 @@ interface StorageInterface
      *
      * @param array<string,mixed> $data alg, salt, opslimit, memlimit,
      *                                   wrappedKey, recoveryWrappedKey
+     * @param string $expectSalt '' for a first setup (no key may exist yet), else
+     *                           the salt the stored key must still have
+     * @return bool false when the stored key was not the one expected
      */
-    public function saveBoardKey(string $boardId, array $data): array;
+    public function saveBoardKey(string $boardId, array $data, string $expectSalt): bool;
 
     /** True when the board's content is encrypted in the client. */
     public function isBoardEncrypted(string $boardId): bool;
@@ -60,6 +63,15 @@ interface StorageInterface
 
     /** Exactly one user, matched case-insensitively. Null when absent. */
     public function findUserByUsername(string $username): ?array;
+
+    /**
+     * Change only the given profile columns (displayName, email, avatar) of a
+     * user, never the password, role or "must change password" flag.
+     *
+     * @param array{displayName?:string,email?:string,avatar?:string} $fields
+     * @return array<string,mixed>|null the user as stored now
+     */
+    public function updateUser(string $id, array $fields): ?array;
 
     /**
      * Boards this user may see: the ones they own, plus the ones shared with
@@ -242,6 +254,9 @@ interface StorageInterface
 
     /** Forget the window for one bucket+key (e.g. after a successful sign-in). */
     public function clearThrottle(string $bucket, string $key): void;
+
+    /** Give back one counted attempt (a sign-in that succeeded), never below zero. */
+    public function refundThrottle(string $bucket, string $key): void;
 
     /**
      * What this backend is, for diagnostics.

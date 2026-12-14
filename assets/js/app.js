@@ -309,7 +309,11 @@ class KanbanApp {
       this.store.stopPolling();
       try { sessionStorage.setItem("rk.signedOut", "1"); } catch { /* the form just will not say why */ }
       this.toast("You have been signed out. Sign in again to go on.", true);
-      setTimeout(() => location.reload(), 1200);
+      // As the Logout button does: the board keys remembered on this device
+      // go too. Being signed out by the server (a password changed
+      // elsewhere, a device signed out) is just when they should not stay.
+      const forgotten = (this.e2e?.forgetDevice() || Promise.resolve()).catch(() => {});
+      Promise.all([forgotten, new Promise((r) => setTimeout(r, 1200))]).then(() => location.reload());
     };
   }
 
@@ -617,10 +621,12 @@ class KanbanApp {
       e.preventDefault();
       const u = document.getElementById("login-user").value;
       const p = document.getElementById("login-pass").value;
+      const keep = document.getElementById("login-keep")?.checked !== false;
+      try { localStorage.setItem("rk.keepSignedIn", keep ? "1" : "0"); } catch { /* the box starts ticked next time */ }
       const err = document.getElementById("login-error");
       err.textContent = "";
       try {
-        const d = await this.api.call("login", { username: u, password: p });
+        const d = await this.api.call("login", { username: u, password: p, remember: keep });
         await this.afterSignIn(d);
       } catch (ex) { err.textContent = ex.message; }
     });
@@ -1010,6 +1016,9 @@ class KanbanApp {
     document.getElementById("app").classList.add("hidden");
     const forgot = document.getElementById("login-forgot");
     if (forgot) forgot.hidden = !this.canForgot;
+    // "Keep me signed in" starts as it was last chosen on this device.
+    const keep = document.getElementById("login-keep");
+    if (keep) { try { keep.checked = localStorage.getItem("rk.keepSignedIn") !== "0"; } catch { keep.checked = true; } }
     let signedOut = false;
     try { signedOut = sessionStorage.getItem("rk.signedOut") === "1"; sessionStorage.removeItem("rk.signedOut"); } catch { /* nothing to say */ }
     const msg = document.getElementById("login-error");
@@ -1644,12 +1653,18 @@ class KanbanApp {
       } else {
         fd.append("file", f);
       }
+      const had = new Set((this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId)?.attachments || []).map((a) => a.id));
       const d = await this.api.upload("upload_attachment", { boardId, cardId }, fd,
         onProgress ? { onProgress: (sent, total) => report(total ? sent / total : 0) } : {});
-      // Not silent: the card face shows an attachment count. With the card
-      // dialog open the in-place board sync is paused, so repaint explicitly.
-      this.store.updateBoardInPlace(d.board);
-      if (this.modal.cardId) this.render();
+      // Only what changed is drawn: the card's face (its file count, title
+      // image) and, with the card open, its list of files, the new one
+      // sliding in. Redrawing the whole board flashed it.
+      this.store.updateBoardInPlace(d.board, true);
+      this.refreshCardFace(boardId, cardId);
+      if (this.modal.cardId === cardId) {
+        const now = d.board?.cards?.find((c) => c.id === cardId)?.attachments || [];
+        this.modal.refreshAttachments({ arrived: now.filter((a) => !had.has(a.id)).map((a) => a.id) });
+      }
       sentBefore += f.size || 0;
       done++;
       report(0);
@@ -2947,6 +2962,11 @@ class KanbanApp {
     // A share intercepted by the service worker is local to this device: it is
     // read from IndexedDB and never sent to the server.
     const sw = new URLSearchParams(location.search).get("swshare");
+    // Shares the service worker kept that no page picked up go now: a share
+    // always arrives with its id in the address, so any other is left over
+    // (or was planted by a form on another site, which the worker cannot
+    // tell apart from the share sheet).
+    this.pruneSwShares(sw).catch(() => {});
     if (sw) {
       history.replaceState(null, "", location.pathname);
       this.readSwShare(sw).then((item) => { if (item) this.openInbox(item, true); })
@@ -2966,6 +2986,37 @@ class KanbanApp {
   }
 
   /** Read a service-worker share out of IndexedDB, then delete it. */
+  /** Delete every share the service worker kept except `keepId` (and that one too after an hour). */
+  async pruneSwShares(keepId) {
+    if (typeof indexedDB === "undefined") return;
+    // Opening would create the database for everyone; only look if it is there.
+    if (indexedDB.databases) {
+      const dbs = await indexedDB.databases();
+      if (!dbs.some((d) => d.name === "royal-kanban-share")) return;
+    }
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("royal-kanban-share", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("pending");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise((resolve) => {
+      const tx = db.transaction("pending", "readwrite");
+      const st = tx.objectStore("pending");
+      const cur = st.openCursor();
+      cur.onsuccess = () => {
+        const c = cur.result;
+        if (!c) return;
+        const age = Date.now() - Date.parse(c.value?.createdAt || "");
+        if (c.key !== keepId || !(age < 60 * 60 * 1000)) c.delete();
+        c.continue();
+      };
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+    db.close();
+  }
+
   async readSwShare(id) {
     const db = await new Promise((resolve, reject) => {
       const req = indexedDB.open("royal-kanban-share", 1);

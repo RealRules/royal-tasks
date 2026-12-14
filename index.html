@@ -56,6 +56,9 @@
       <label class="micro mt-1" for="login-pass">Password</label>
       <input id="login-pass" name="password" type="password" class="input" placeholder="password"
              autocomplete="current-password" required />
+      <label class="login-keep" title="Untick on a computer that is not yours: you are signed out when the browser closes, and no board keys are kept on it.">
+        <input id="login-keep" type="checkbox" checked /> Keep me signed in
+      </label>
       <button class="btn btn-primary mt-2" type="submit">Sign in</button>
       <div id="login-error" role="alert" class="text-sm font-semibold empty:hidden" style="color:var(--danger)"></div>
       <button type="button" id="login-forgot" class="link-btn" hidden>Forgot your password?</button>

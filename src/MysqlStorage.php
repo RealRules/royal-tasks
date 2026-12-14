@@ -961,6 +961,19 @@ final class MysqlStorage implements StorageInterface
         return $count > $limit ? max(1, $windowSeconds - $age) : 0;
     }
 
+    /** Give back one counted attempt (a sign-in that succeeded), never below zero. */
+    public function refundThrottle(string $bucket, string $key): void
+    {
+        $bucket = self::bucketName($bucket);
+        if ($bucket === '') {
+            return;
+        }
+        $this->run(
+            "UPDATE {$this->p}login_attempts SET attempts = GREATEST(attempts - 1, 0) WHERE bucket = ? AND subject_hash = ?",
+            [$bucket, hash('sha256', $key)]
+        );
+    }
+
     public function clearThrottle(string $bucket, string $key): void
     {
         $bucket = self::bucketName($bucket);
@@ -995,34 +1008,56 @@ final class MysqlStorage implements StorageInterface
         ) ?: null;
     }
 
-    public function saveBoardKey(string $boardId, array $data): array
+    /**
+     * Store a board's wrapped key, as a compare-and-swap in one statement:
+     * with $expectSalt '' only if the board has no key yet (a first setup),
+     * otherwise only if the stored key still has that salt (a new password
+     * for the key the browser unlocked). False when the record was not what
+     * the browser thought: a second setup in another tab would otherwise
+     * replace the key the content is sealed with, and a password changed in
+     * two tabs left one of them showing a recovery key that no longer works.
+     */
+    public function saveBoardKey(string $boardId, array $data, string $expectSalt): bool
     {
         $now = gmdate(self::DB_TIME);
-        $this->run(
-            "INSERT INTO {$this->p}board_keys
-               (board_id, kdf_alg, kdf_salt, kdf_opslimit, kdf_memlimit,
-                wrapped_key, recovery_wrapped_key, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?)
-             ON DUPLICATE KEY UPDATE
-               kdf_alg = VALUES(kdf_alg), kdf_salt = VALUES(kdf_salt),
-               kdf_opslimit = VALUES(kdf_opslimit), kdf_memlimit = VALUES(kdf_memlimit),
-               wrapped_key = VALUES(wrapped_key),
-               recovery_wrapped_key = VALUES(recovery_wrapped_key),
-               updated_at = VALUES(updated_at)",
+        $recovery = isset($data['recoveryWrappedKey']) && $data['recoveryWrappedKey'] !== ''
+            ? (string)$data['recoveryWrappedKey'] : null;
+        if ($expectSalt === '') {
+            return $this->run(
+                "INSERT IGNORE INTO {$this->p}board_keys
+                   (board_id, kdf_alg, kdf_salt, kdf_opslimit, kdf_memlimit,
+                    wrapped_key, recovery_wrapped_key, created_at, updated_at)
+                 VALUES (?,?,?,?,?,?,?,?,?)",
+                [
+                    $boardId,
+                    (string)($data['alg'] ?? 'argon2id13'),
+                    (string)($data['salt'] ?? ''),
+                    (int)($data['opslimit'] ?? 0),
+                    (int)($data['memlimit'] ?? 0),
+                    (string)($data['wrappedKey'] ?? ''),
+                    $recovery,
+                    $now,
+                    $now,
+                ]
+            ) === 1;
+        }
+        return $this->run(
+            "UPDATE {$this->p}board_keys
+                SET kdf_alg = ?, kdf_salt = ?, kdf_opslimit = ?, kdf_memlimit = ?,
+                    wrapped_key = ?, recovery_wrapped_key = ?, updated_at = ?
+              WHERE board_id = ? AND kdf_salt = ?",
             [
-                $boardId,
                 (string)($data['alg'] ?? 'argon2id13'),
                 (string)($data['salt'] ?? ''),
                 (int)($data['opslimit'] ?? 0),
                 (int)($data['memlimit'] ?? 0),
                 (string)($data['wrappedKey'] ?? ''),
-                isset($data['recoveryWrappedKey']) && $data['recoveryWrappedKey'] !== ''
-                    ? (string)$data['recoveryWrappedKey'] : null,
+                $recovery,
                 $now,
-                $now,
+                $boardId,
+                $expectSalt,
             ]
-        );
-        return $this->boardKey($boardId) ?? [];
+        ) === 1;
     }
 
     public function isBoardEncrypted(string $boardId): bool
@@ -1093,6 +1128,63 @@ final class MysqlStorage implements StorageInterface
             $doc['passwordChangedAt'] = self::toIso($r['password_changed_at']);
         }
         return $doc;
+    }
+
+    /**
+     * Change only the columns given of an existing user: displayName,
+     * email, avatar, role, passwordHash, mustChangePassword,
+     * passwordChangedAt. Saving the whole row from what a request read at
+     * its start put back whatever another request changed in between: a
+     * user's profile or password request could undo an administrator's
+     * password reset or demotion (a compromised account kept sending them
+     * to undo its own lock-out). Returns the user as stored now.
+     *
+     * @param array<string,mixed> $fields
+     * @return array<string,mixed>|null
+     */
+    public function updateUser(string $id, array $fields): ?array
+    {
+        $set = [];
+        $args = [];
+        if (array_key_exists('displayName', $fields)) {
+            $set[] = 'display_name = ?';
+            $args[] = (string)$fields['displayName'];
+        }
+        if (array_key_exists('role', $fields)) {
+            $set[] = 'role = ?';
+            $args[] = $fields['role'] === 'admin' ? 'admin' : 'user';
+        }
+        if (array_key_exists('passwordHash', $fields)) {
+            $set[] = 'password_hash = ?';
+            $args[] = (string)$fields['passwordHash'];
+        }
+        if (array_key_exists('mustChangePassword', $fields)) {
+            $set[] = 'must_change_password = ?';
+            $args[] = !empty($fields['mustChangePassword']) ? 1 : 0;
+        }
+        if (array_key_exists('passwordChangedAt', $fields)) {
+            $set[] = 'password_changed_at = ?';
+            $args[] = self::toDbTime($fields['passwordChangedAt']);
+        }
+        $email = null;
+        if (array_key_exists('email', $fields) && $this->schemaVersion() >= 10) {
+            $email = trim((string)$fields['email']);
+            $set[] = 'email = ?';
+            $args[] = $email === '' ? null : (AtRest::hasKey() ? AtRest::seal($email, 'user:' . $id) : $email);
+        }
+        if (array_key_exists('avatar', $fields) && $this->schemaVersion() >= 10) {
+            $set[] = 'avatar = ?';
+            $args[] = (string)$fields['avatar'];
+        }
+        if ($set) {
+            $args[] = $id;
+            $this->run("UPDATE {$this->p}users SET " . implode(', ', $set) . " WHERE id = ?", $args);
+        }
+        if ($email !== null && $this->hasAccounts()) {
+            $this->run("UPDATE {$this->p}users SET email_hash = ? WHERE id = ?",
+                [$email === '' ? null : self::emailHash($email), $id]);
+        }
+        return $this->find('users', $id);
     }
 
     private function saveUser(array $u): void

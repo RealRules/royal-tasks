@@ -179,6 +179,13 @@ class RKE2E {
   }
 
   async rememberOnDevice(boardId, boardKey) {
+    // Signed in without "Keep me signed in" (a computer that is not one's
+    // own): board keys stay in this page only, and any this user left here
+    // before go, so nothing unlocks the boards once the browser is closed.
+    if (this.api.remembered === false) {
+      await this.device.del(this.deviceSlot(boardId)).catch(() => {});
+      return;
+    }
     const c = await this.ensureCrypto();
     let deviceKey = await this.device.get("device_key");
     if (!deviceKey) {
@@ -240,6 +247,9 @@ class RKE2E {
         memlimit: kdf.memlimit,
         wrappedKey: wrapped,
         recoveryWrappedKey: recWrapped,
+        // A first setup: refused if the board got a key meanwhile (another
+        // tab), whose content would otherwise be sealed under a lost key.
+        expectSalt: "",
       },
     });
     this.keys.set(boardId, boardKey);
@@ -356,6 +366,12 @@ class RKE2E {
     const wrapped = c.wrapBoardKey(boardKey, kek, c.keyAad(boardId));
     const recoveryKey = c.randomKey();
     const recWrapped = c.wrapBoardKey(boardKey, recoveryKey, c.keyAad(boardId));
+    // The key record this replaces: the one unlocked here (its salt), so a
+    // password changed meanwhile in another tab is not silently overwritten
+    // (that left one tab showing a recovery key that no longer worked).
+    // Unlocked with the remembered device key, the salt is not known yet.
+    let expectSalt = this.meta.get(boardId)?.salt;
+    if (!expectSalt) expectSalt = (await this.api.call("get_board_key", { boardId }))?.key?.salt || "";
     await this.api.call("save_board_key", {
       boardId,
       key: {
@@ -365,6 +381,7 @@ class RKE2E {
         memlimit: kdf.memlimit,
         wrappedKey: wrapped,
         recoveryWrappedKey: recWrapped,
+        expectSalt,
       },
     });
     this.meta.set(boardId, { alg: kdf.alg, salt: kdf.salt, opslimit: kdf.opslimit, memlimit: kdf.memlimit });

@@ -108,7 +108,9 @@ self.addEventListener("fetch", (e) => {
     // A form another website submitted carries that site as its referrer; a
     // share from the phone's share sheet has none. (A site can hide its
     // referrer, so this is a filter, not a guarantee: the dialog still only
-    // adds a card the user chooses.)
+    // adds a card the user chooses. Sec-Fetch-Site would tell, but the
+    // browser adds it only on the way to the network: a service worker never
+    // sees it. Shares no page picked up are deleted when the app starts.)
     let foreign = false;
     try { foreign = !!e.request.referrer && new URL(e.request.referrer).origin !== self.location.origin; } catch { foreign = true; }
     if (foreign) {

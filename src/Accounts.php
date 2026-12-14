@@ -306,7 +306,11 @@ final class Accounts
         $user['passwordHash'] = password_hash($password, PASSWORD_DEFAULT);
         $user['mustChangePassword'] = false;
         $user['passwordChangedAt'] = Helpers::now();
-        $this->store->save('users', $user);
+        $this->store->updateUser((string)$user['id'], [
+            'passwordHash' => $user['passwordHash'],
+            'mustChangePassword' => false,
+            'passwordChangedAt' => $user['passwordChangedAt'],
+        ]);
         $this->store->deleteResetLinksFor((string)$user['id']);
         return $user;
     }

@@ -80,11 +80,11 @@ every other session and remembered device. An administrator can turn
 | --- | --- |
 | Code and config | PHP files are executed, never sent. The installer adds deny rules (`.htaccess`) for the root and `src/`, and prints the rules for nginx. |
 | Attachments | Served only through `api/file.php`, which applies the board access check. Stored under random names, never listed, with a deny `.htaccess`; a removed attachment's address stops working at once. `uploads/` can live outside the web root (`upload_dir` in `config.php`). |
-| Sessions | `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, scoped to the app's folder. The session id is renewed at sign-in, sign-out and password change. "Stay signed in" uses a per-device token, stored only as a hash, that a password change revokes. |
+| Sessions | `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, scoped to the app's folder. The session id is renewed at sign-in, sign-out and password change. "Keep me signed in" (a box on the sign-in form) uses a per-device token, stored only as a hash, that a password change revokes; unticked, you are signed out when the browser closes and no board keys are kept on the device. |
 | CSRF | Every change must be a `POST` carrying the session's token in `X-CSRF-Token`; Origin and Referer are checked as well. |
 | Passwords | bcrypt, at least 12 characters, not containing the username. Passwords set by an administrator are temporary and must be changed at the next sign-in. |
-| Brute force | 8 attempts per account from one address, 40 per account from anywhere, and 25 per address in 15 minutes, counted in the database. |
-| Uploads | An extension allowlist, random stored names, and a size limit. Only images and PDFs are shown inline; everything else downloads. A board background must really be a PNG, JPEG, GIF or WebP (never SVG). |
+| Brute force | 8 attempts per account from one address, 40 per account from anywhere, and 25 per address in 15 minutes, counted in the database against the account itself (no other spelling of its name gets tries of its own). |
+| Uploads | An extension allowlist, random stored names, a size limit and an hourly limit; a refused upload leaves no file behind. Only images and PDFs are shown inline; everything else downloads. A board background must really be a PNG, JPEG, GIF or WebP (never SVG). |
 | Rich text | Rebuilt from an allowlist on the server (`HtmlSanitizer`). The browser renders user text as text, never as markup. |
 | Headers | A strict Content Security Policy (`script-src 'self' 'wasm-unsafe-eval'`, no CDN), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, COOP and CORP on every response the app's PHP sends; for the static files (the page, its scripts and styles) the installer's `.htaccess` adds them on Apache, and `deploy/` shows the server configuration. |
 | Concurrent edits | A change states the board version it was made on; a stale change is refused and the browser takes the current board instead of overwriting it. |
@@ -112,7 +112,12 @@ Worth knowing before you rely on it:
   between fields of the same board.
 - **A remembered board key** is protected by a device key in the same
   browser storage. Anyone using that browser profile while you are signed in
-  can open those boards; signing out forgets them.
+  can open those boards; signing out, or being signed out, forgets them. On a
+  computer that is not yours, untick "Keep me signed in": then no key is kept.
+- **Another website can open the share dialog** with its own text, link and
+  files, as the phone's share sheet does: the app cannot tell the two apart
+  when the site hides where it came from. Nothing is stored on a board unless
+  you choose one and create the card.
 - **"Forgot your password?"** hides whether an account exists, including in
   its timing, on PHP-FPM. Under other setups the email is sent before the
   answer, so a slow mail server can make an existing account's answer slower.

@@ -412,6 +412,89 @@ const ok = (cond, name, extra = '') => {
   }, ids[0], plainId);
   ok(/browser/i.test(refusals.none) && /incomplete/i.test(refusals.partial), 'the server refuses an end-to-end move without all of its text from the browser', JSON.stringify(refusals));
 
+  console.log('The board key is replaced only as the browser last saw it');
+  const NEW_PW = 'quiet maple harbour lantern';
+  const keyRace = await p.evaluate(async (bid, other, oldPw, newPw) => {
+    const app = window.app;
+    const msg = (pr) => pr.then(() => 'ok', (e) => e.message);
+    // Unlocked from the device key after a reload: the salt is not known
+    // yet, so the browser asks for it before replacing the key.
+    app.e2e.meta.delete(bid);
+    const changed = await msg(app.e2e.changePassword(bid, newPw));
+    // A tab that still thinks the old key is there is refused.
+    app.e2e.meta.set(bid, { ...app.e2e.meta.get(bid), salt: 'AAAAAAAAAAAAAAAAAAAAAA' });
+    const stale = await msg(app.e2e.changePassword(bid, 'other words entirely here'));
+    // A second "Encrypt board" (another tab) on a board that has a key.
+    const second = await msg(app.e2e.setup(other, oldPw));
+    app.e2e.forget(bid);
+    const reopened = await msg(app.e2e.unlock(bid, newPw));
+    return { changed, stale, second, reopened };
+  }, ids[0], ids[1], BOARD_PW, NEW_PW);
+  ok(keyRace.changed === 'ok', 'a new board password is saved after a reload', JSON.stringify(keyRace));
+  ok(/meanwhile/.test(keyRace.stale), 'a tab with a stale view of the key is refused', keyRace.stale);
+  ok(/meanwhile/.test(keyRace.second), 'a second first-time setup is refused, the board key kept', keyRace.second);
+  ok(keyRace.reopened === 'ok', 'the board opens with the password that was accepted', keyRace.reopened);
+
+  console.log('Keep me signed in');
+  const ctx2 = await browser.createBrowserContext();
+  const q = await ctx2.newPage();
+  q.on('pageerror', (e) => errors.push(e.message));
+  await q.goto(BASE, { waitUntil: 'networkidle0' });
+  const boxStart = await q.$eval('#login-keep', (x) => x.checked);
+  ok(boxStart === true, '"Keep me signed in" starts ticked');
+  await q.type('#login-user', ADMIN_USER);
+  await q.type('#login-pass', ADMIN_PASS);
+  await q.click('#login-keep');
+  await q.click('#login-form button[type=submit]');
+  await q.waitForSelector('#app:not(.hidden)');
+  const once = await q.evaluate(async (bid, pw) => {
+    const app = window.app;
+    await app.e2e.unlock(bid, pw);
+    const kept = await app.e2e.device.get(app.e2e.deviceSlot(bid));
+    const cookies = document.cookie;
+    return { remembered: app.api.remembered, unlocked: app.e2e.isUnlocked(bid), kept: !!kept, cookies, choice: localStorage.getItem('rk.keepSignedIn') };
+  }, ids[0], NEW_PW);
+  ok(once.remembered === false && once.unlocked && !once.kept, 'unticked: the board opens, but its key is not kept on the device', JSON.stringify(once));
+  ok(once.choice === '0', 'the choice is remembered for the next sign-in on this device');
+  const remCookie = (await ctx2.cookies?.() ?? await q.cookies()).some((c) => c.name === 'rk_remember');
+  ok(!remCookie, 'and there is no remember cookie');
+  await q.goto(BASE, { waitUntil: 'networkidle0' });
+  await ctx2.close();
+
+  console.log('Left-over shares and a forced sign-out');
+  // A share no page picked up (or one a form on another site planted) is
+  // gone once the app starts.
+  await p.evaluate(async () => {
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('royal-kanban-share', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('pending');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    await new Promise((res) => {
+      const tx = db.transaction('pending', 'readwrite');
+      tx.objectStore('pending').put({ id: 's_orphan', title: 'Planted', text: '', url: '', files: [], createdAt: new Date().toISOString() }, 's_orphan');
+      tx.oncomplete = res;
+    });
+    db.close();
+  });
+  await p.goto(BASE, { waitUntil: 'networkidle0' });
+  await p.waitForSelector('#app:not(.hidden)');
+  await sleep(500);
+  const orphan = await p.evaluate(async () => {
+    const db = await new Promise((res) => { const r = indexedDB.open('royal-kanban-share', 1); r.onsuccess = () => res(r.result); });
+    const n = await new Promise((res) => { const q = db.transaction('pending').objectStore('pending').count(); q.onsuccess = () => res(q.result); });
+    db.close();
+    return n;
+  });
+  ok(orphan === 0, 'a share no page picked up is deleted when the app starts', String(orphan));
+  // Signed out by the server: the board keys remembered here go, as with Logout.
+  const slot = await p.evaluate((bid) => window.app.e2e.deviceSlot(bid), ids[1]);
+  const had = await p.evaluate((s) => window.app.e2e.device.get(s).then(Boolean), slot);
+  await p.evaluate(() => window.app.api.onSignedOut());
+  await p.waitForNavigation({ waitUntil: 'networkidle0', timeout: 15000 });
+  const still = await p.evaluate((s) => new RKDeviceStore().get(s).then(Boolean), slot);
+  ok(had && !still, 'a forced sign-out forgets the board keys remembered on the device', JSON.stringify({ had, still }));
+
   } finally {
     for (const bid of ids) await p.evaluate((bid) => window.app.api.call('delete_board', { boardId: bid }), bid).catch(() => {});
   }

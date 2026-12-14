@@ -469,14 +469,27 @@ final class BoardService
         if (strlen($recovery) > 100000) {
             Helpers::fail('Key material is too large.');
         }
-        $this->store->saveBoardKey($boardId, [
+        // Which key record the browser means to replace: '' for none (a first
+        // setup), else the salt of the key it unlocked. Without it nothing is
+        // written: a blind overwrite could replace the key the board's content
+        // is sealed with (two setups at once), or a newer password.
+        $expect = $data['expectSalt'] ?? null;
+        if (!is_string($expect)) {
+            Helpers::fail('Reload the page and try again.', 409);
+        }
+        $ok = $this->store->saveBoardKey($boardId, [
             'alg' => $alg,
             'salt' => $salt,
             'opslimit' => (int)($data['opslimit'] ?? 0),
             'memlimit' => (int)($data['memlimit'] ?? 0),
             'wrappedKey' => $wrapped,
             'recoveryWrappedKey' => $recovery,
-        ]);
+        ], $expect);
+        if (!$ok) {
+            Helpers::fail($expect === ''
+                ? 'This board was encrypted meanwhile, elsewhere. Reload the page.'
+                : 'The board\'s password was changed meanwhile, elsewhere. Reload the page and try again.', 409);
+        }
         return $this->boardKeyFor($user, $boardId);
     }
 

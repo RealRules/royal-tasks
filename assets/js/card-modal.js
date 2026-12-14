@@ -1717,7 +1717,7 @@ class CardModal {
         : `<span class="att-thumb att-thumb-icon" aria-hidden="true">${icon}</span>`;
       // Everything opens through openAttachment(): a viewable type in the
       // overlay, anything else as a download.
-      return `<div class="panel att-row px-2 py-0.5 flex items-center gap-2 text-sm">
+      return `<div class="panel att-row px-2 py-0.5 flex items-center gap-2 text-sm" data-att-row="${this.esc(a.id)}">
         <button class="shrink-0" data-att-open="${this.esc(a.id)}" aria-label="Open ${name}" tabindex="-1">${thumb}</button>
         <button class="att-label flex-1 min-w-0 text-left" data-att-open="${this.esc(a.id)}"
                 title="${name}">
@@ -1961,14 +1961,7 @@ class CardModal {
     this.fillThumbnails(card);
     this.root.querySelectorAll("[data-del-attachment]").forEach((b) => b.addEventListener("click", async () => {
       if (!(await this.app.confirmDialog("Remove this attachment?", { okLabel: "Remove", danger: true }))) return;
-      try {
-        const d = await this.app.api.call("delete_attachment", { boardId: this.board.id, cardId: card.id, attachmentId: b.dataset.delAttachment });
-        // Not silent: the card face shows an attachment count, so the board
-        // behind the dialog has to repaint.
-        this.store.updateBoardInPlace(d.board);
-        this.app.render();
-        this.refreshAttachments();
-      } catch (e) { this.app.toast(e.message, true); }
+      this.deleteAttachment(card.id, b.dataset.delAttachment);
     }));
     this.root.querySelectorAll("[data-att-open]").forEach((b) => b.addEventListener("click", () => {
       if (this.app.justDroppedFiles()) return; // the tail of a file drop, not a click
@@ -2031,7 +2024,8 @@ class CardModal {
    * here would run the cipher on already-plaintext and leave it corrupted, so
    * this method no longer exists — see assets/js/e2e.js.
    */
-  refreshAttachments() {
+  /** `arrived`: ids of files just added, whose rows slide in and unfold. */
+  refreshAttachments({ arrived = [] } = {}) {
     const card = this.card;
     if (!card) { this.close(); return; }
     const box = this.root.querySelector("#cm-attachments");
@@ -2040,6 +2034,70 @@ class CardModal {
     box.innerHTML = this.attachmentsHtml(card);
     this.bindAttachmentList(card);
     this.layoutSections();
+    for (const id of arrived) {
+      const row = box.querySelector(`[data-att-row="${CSS.escape(id)}"]`);
+      if (!row || typeof row.animate !== "function") continue;
+      const h = row.getBoundingClientRect().height;
+      row.animate([
+        { opacity: 0, transform: "translateY(-6px)", height: "0px", paddingTop: "0px", paddingBottom: "0px", overflow: "hidden" },
+        { opacity: 0, transform: "translateY(-6px)", height: `${h}px`, offset: 0.4, overflow: "hidden" },
+        { opacity: 1, transform: "none", height: `${h}px`, overflow: "hidden" },
+      ], { duration: 320, easing: "cubic-bezier(.2, .8, .2, 1)" });
+      row.classList.add("just-added");
+      row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }
+
+  /**
+   * Remove a file at once (after the confirmation): its row slides out and
+   * folds away, the card on the board loses it (and its title image, if it
+   * was that), and the server is told behind. A failure puts it back.
+   */
+  async deleteAttachment(cardId, attachmentId) {
+    const boardId = this.board?.id;
+    const local = this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId);
+    if (!boardId || !local) return;
+    const at = (local.attachments || []).findIndex((a) => a.id === attachmentId);
+    if (at < 0) return;
+    const [att] = local.attachments.splice(at, 1);
+    const wasCover = local.cover === attachmentId;
+    if (wasCover) local.cover = null;
+    this.app.refreshCardFace(boardId, cardId);
+    if (wasCover) this.refreshCover();
+    // The row goes, then the list closes up; the list is redrawn after.
+    const row = this.root.querySelector(`#cm-attachments [data-att-row="${CSS.escape(attachmentId)}"]`);
+    if (row && typeof row.animate === "function") {
+      row.style.pointerEvents = "none";
+      const h = row.getBoundingClientRect().height;
+      const anim = row.animate([
+        { opacity: 1, transform: "none", height: `${h}px` },
+        { opacity: 0, transform: "translateX(28px)", height: `${h}px`, offset: 0.55 },
+        { opacity: 0, transform: "translateX(28px)", height: "0px", paddingTop: "0px", paddingBottom: "0px", marginTop: "0px", borderWidth: "0px" },
+      ], { duration: 280, easing: "cubic-bezier(.4, 0, .2, 1)", fill: "forwards" });
+      anim.onfinish = () => { if (this.cardId === cardId) this.refreshAttachments(); };
+    } else if (this.cardId === cardId) {
+      this.refreshAttachments();
+    }
+    // A poll answered meanwhile must not bring the file back (Store.hold).
+    const release = this.store.hold(boardId);
+    try {
+      const d = await this.app.api.call("delete_attachment", { boardId, cardId, attachmentId });
+      release();
+      this.store.updateBoardInPlace(d.board, true);
+      this.store.noteWrite(d.version);
+      this.app.refreshCardFace(boardId, cardId);
+    } catch (e) {
+      release();
+      this.store.version = 0; // a poll held back meanwhile: the next one fetches all
+      const now = this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId);
+      if (now && !(now.attachments || []).some((a) => a.id === attachmentId)) {
+        now.attachments.splice(Math.min(at, now.attachments.length), 0, att);
+        if (wasCover) now.cover = attachmentId;
+      }
+      this.app.refreshCardFace(boardId, cardId);
+      if (this.cardId === cardId) { this.refreshAttachments({ arrived: [attachmentId] }); if (wasCover) this.refreshCover(); }
+      this.app.toast(`The file could not be removed: ${e.message}`, true);
+    }
   }
 
   render() {

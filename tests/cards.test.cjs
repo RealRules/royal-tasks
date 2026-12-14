@@ -984,6 +984,47 @@ const WATCH_LOGIN = () => {
   await p.keyboard.press('Escape');
   await sleep(300);
 
+  console.log('Files: added and removed without a flash');
+  const fileCard = await p.evaluate(async (bid) => {
+    const app = window.app, b = app.store.boards.find((x) => x.id === bid);
+    const d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'File card' });
+    app.store.updateBoardInPlace(d.board);
+    return d.card.id;
+  }, setup.boardId);
+  await sleep(300);
+  await p.click(`#lists .card[data-card-id="${fileCard}"] .card-title`);
+  await p.waitForSelector('#card-modal #cm-comment');
+  const added = await p.evaluate(async (bid, cid) => {
+    const app = window.app;
+    const listsEl = document.getElementById('lists').firstElementChild;
+    await app.uploadAttachments(bid, cid, [new File(['first'], 'first.txt', { type: 'text/plain' })]);
+    const row = document.querySelector('#cm-attachments [data-att-row]');
+    return { sameBoard: document.getElementById('lists').firstElementChild === listsEl,
+      sliding: !!row && row.getAnimations().length > 0,
+      face: /📎|1/.test(document.querySelector(`#lists .card[data-card-id="${cid}"]`)?.textContent || '') };
+  }, setup.boardId, fileCard);
+  ok(added.sameBoard && added.sliding, 'a file added: it slides into the list, the board behind is not redrawn', JSON.stringify(added));
+  await sleep(500);
+  await p.click('#cm-attachments [data-del-attachment]');
+  await p.waitForSelector('#confirm-modal:not(.hidden) [data-confirm-ok]', { timeout: 3000 });
+  const removed = await p.evaluate(async (bid, cid) => {
+    const app = window.app;
+    const listsEl = document.getElementById('lists').firstElementChild;
+    document.querySelector('#confirm-modal [data-confirm-ok]').click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const row = document.querySelector('#cm-attachments [data-att-row]');
+    const atOnce = { sliding: !!row && row.getAnimations().length > 0,
+      gone: !(app.store.boards.find((b) => b.id === bid).cards.find((c) => c.id === cid).attachments || []).length };
+    await new Promise((r) => setTimeout(r, 700));
+    const srv = (await app.api.call('list_boards')).boards.find((b) => b.id === bid).cards.find((c) => c.id === cid);
+    return { ...atOnce, sameBoard: document.getElementById('lists').firstElementChild === listsEl,
+      rowsLeft: document.querySelectorAll('#cm-attachments [data-att-row]').length, server: srv.attachments.length };
+  }, setup.boardId, fileCard);
+  ok(removed.sliding && removed.gone, 'a file removed: at once, sliding out, before the server answers', JSON.stringify(removed));
+  ok(removed.sameBoard && removed.rowsLeft === 0 && removed.server === 0, 'then it is gone on the server too, the board not redrawn', JSON.stringify(removed));
+  await p.keyboard.press('Escape');
+  await sleep(300);
+
   console.log('A deleted card stays gone');
   // A poll sent just before the delete, answered just after it, carries the
   // board with the card still on it: it must not bring the card back.

@@ -603,6 +603,9 @@ body[data-scheme="synthwave"]:not([data-has-bg]) {
   /* A link-looking button (Forgot your password?, Back to sign in). */
   .link-btn { background: none; border: 0; padding: 2px 0; color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; align-self: flex-start; }
   .link-btn[hidden] { display: none; }
+  /* "Keep me signed in" under the password: a quiet line, the box in the accent. */
+  .login-keep { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 13px; color: var(--muted, #555); cursor: pointer; align-self: flex-start; user-select: none; }
+  .login-keep input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
   #login-form[hidden], #forgot-form[hidden] { display: none; }
 
   /* Preferences: the calendar subscription. */

@@ -6,7 +6,7 @@
 class ApiClient {
   /** Actions the server serves over GET; everything else must be POST. */
   /** Actions whose stale board version the server refuses (api/index.php). */
-  static CLAIM_CHECKED = new Set(["seal_board_content", "save_board_key", "save_labels"]);
+  static CLAIM_CHECKED = new Set(["seal_board_content", "save_labels"]);
   /** Actions that may rightly take minutes (a large import, sealing a whole board). */
   static SLOW = new Set(["import_into_board", "import_board", "seal_board_content", "send_test_mail", "upgrade"]);
   /**
@@ -54,6 +54,8 @@ class ApiClient {
     this.boardQueues = new Map();
     /** The server does a write sent again only once (op log, from `me`). */
     this.opLog = false;
+    /** This sign-in stays on this device ("Keep me signed in"; from `me`/`login`). */
+    this.remembered = true;
     /** How many writes wait for the connection (sendLater); onPending(n) is told. */
     this.waiting = 0;
     /** Writes sent through call() and not yet answered (queued ones included). */
@@ -298,6 +300,7 @@ class ApiClient {
     this.onNetwork?.(true);
     this.wake();
     if (data && typeof data.opLog === "boolean") this.opLog = data.opLog;
+    if (data && typeof data.remembered === "boolean") this.remembered = data.remembered;
     // Signed out on the server (the session and the remembered device both
     // gone): say so, rather than keep a board on screen that no longer
     // changes, or call it a lost connection.
