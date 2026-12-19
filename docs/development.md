@@ -107,16 +107,17 @@ installing on ordinary web hosting without git or npm:
 
 ```bash
 npm run build                 # build stamp + stylesheet, then commit
-npm run release:zip           # both zips below, from the committed files
-gh release create v<version> royal-tasks-<version>.zip royal-tasks-backup-<version>.zip --title "Royal Tasks <version>" --notes-file NOTES.md
+npm run release:zip           # the zip below, from the committed files
+gh release create v<version> royal-tasks-<version>.zip --title "Royal Tasks <version>" --notes-file NOTES.md
 ```
 
-`scripts/release.mjs` (`git archive`) builds two zips. `royal-tasks-<version>.zip`
-holds only what the server needs (the install guide's "What to copy" list)
-and the licence notices, to unzip into the web root.
-`royal-tasks-backup-<version>.zip` holds the S3 backup script, its settings
-template and a read-me written by the release script, to unzip outside the
-web root: kept apart so that the app's zip never puts it (or the settings
+`scripts/release.mjs` (`git archive`) builds `royal-tasks-<version>.zip`,
+with two folders side by side. `royal-tasks/` holds only what the server
+needs (the install guide's "What to copy" list) and the licence notices,
+for the web root. `royal-tasks-backup/` holds the S3 backup script, its
+settings template, a read-me written by the release script and a deny
+`.htaccess`, to put outside the web root: a sibling rather than a subfolder,
+so that putting the app in place never puts the script (or the settings
 file with the S3 keys) where the server serves files.
 Bump `version` in `package.json` first.
 
