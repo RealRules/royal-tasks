@@ -16,6 +16,39 @@ class Store {
     this.heldBoards = new Set();
     /** boardId => how many changes shown on screen are still on their way (hold). */
     this.holds = new Map();
+    /** boardId => Map(tmp id => card): cards on screen the server has not made yet. */
+    this.standIns = new Map();
+  }
+
+  /**
+   * A card just added, before the server has it: kept on its board in the
+   * store (whatever copy of the board arrives meanwhile), so it can be
+   * opened and edited at once. Gone again with dropStandIn.
+   */
+  addStandIn(boardId, card) {
+    if (!this.standIns.has(boardId)) this.standIns.set(boardId, new Map());
+    this.standIns.get(boardId).set(card.id, card);
+    const b = this.boards.find((x) => x.id === boardId);
+    if (b) this.withStandIns(b);
+  }
+  dropStandIn(boardId, tmpId) {
+    const m = this.standIns.get(boardId);
+    const card = m?.get(tmpId);
+    m?.delete(tmpId);
+    if (m && !m.size) this.standIns.delete(boardId);
+    const b = this.boards.find((x) => x.id === boardId);
+    if (b?.cards) b.cards = b.cards.filter((c) => c.id !== tmpId);
+    return card || null;
+  }
+  /** The board with its stand-in cards in it (each once). */
+  withStandIns(board) {
+    const m = board && this.standIns.get(board.id);
+    if (!m) return board;
+    const cards = board.cards || (board.cards = []);
+    for (const card of m.values()) {
+      if (!cards.some((c) => c.id === card.id)) cards.push(card);
+    }
+    return board;
   }
 
   /**
@@ -57,6 +90,7 @@ class Store {
       if (k && (this.heldBoards.has(b.id) || this.holds.get(b.id) > 0)) return k;
       return k && typeof k.version === "number" && typeof b.version === "number" && k.version > b.version ? k : b;
     });
+    this.boards.forEach((b) => this.withStandIns(b));
     if (version) this.version = version;
     if (!this.boards.find((b) => b.id === this.activeBoardId) && this.boards[0]) {
       this.activeBoardId = this.boards[0].id;
@@ -85,6 +119,7 @@ class Store {
     const i = this.boards.findIndex((b) => b.id === board.id);
     // Never lose our known role: a role-less payload must not demote us to read-only.
     if (i >= 0 && !board.myRole && this.boards[i].myRole) board.myRole = this.boards[i].myRole;
+    this.withStandIns(board);
     if (i >= 0) this.boards[i] = board; else this.boards.unshift(board);
     // silent: model updates without re-rendering (caller patches the DOM in place — no flash).
     if (!silent) this.emit({ type: "boards" });

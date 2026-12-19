@@ -1656,6 +1656,7 @@ class KanbanApp {
       const had = new Set((this.store.boards.find((b) => b.id === boardId)?.cards?.find((c) => c.id === cardId)?.attachments || []).map((a) => a.id));
       const d = await this.api.upload("upload_attachment", { boardId, cardId }, fd,
         onProgress ? { onProgress: (sent, total) => report(total ? sent / total : 0) } : {});
+      cardId = this.api.realCardId(cardId); // a card that was still being saved has its id now
       // Only what changed is drawn: the card's face (its file count, title
       // image) and, with the card open, its list of files, the new one
       // sliding in. Redrawing the whole board flashed it.
@@ -1830,68 +1831,100 @@ class KanbanApp {
   }
   /**
    * A card on the board at once, before the server has it: a stand-in
-   * (faint, `.card-saving`, a `tmp_` id) at the end of the list. Returns
+   * (faint, `.card-saving`, a `tmp_` id) at the end of the list, a whole
+   * card that can be dragged, opened and edited at once. It is on its board
+   * in the store too (`Store.addStandIn`), so the dialog finds it, and a
+   * request naming it waits for the real id (`ApiClient.standIn`). Returns
    * { setTitle(text), saved(boardId, realId), failed() }: saved() swaps in
-   * the real card element once the server has made it, failed() takes the
-   * stand-in away. Used for a card typed into a list and for a share.
+   * the real card everywhere, failed() takes the stand-in away. Used for a
+   * card typed into a list and for a share.
    */
-  pendingCard(listId, title, { reveal = null } = {}) {
-    const card = { id: "tmp_" + Math.random().toString(36).slice(2), title };
+  pendingCard(listId, title, { reveal = null, boardId = this.store.activeBoardId } = {}) {
+    const board = this.store.boards.find((b) => b.id === boardId);
+    const list = board?.lists?.find((l) => l.id === listId);
+    const inList = (board?.cards || []).filter((c) => c.listId === listId);
+    const card = {
+      id: "tmp_" + Math.random().toString(36).slice(2),
+      boardId, listId, title,
+      description: "", dueDate: null, archived: false, completed: false, cover: null,
+      order: inList.reduce((m, c) => Math.max(m, Number(c.order) || 0), 0) + 1,
+      checklists: [], comments: [], attachments: [], activity: [], labels: [], assignees: [],
+      createdAt: new Date().toISOString(),
+    };
+    const tmpId = card.id;
+    // What the user may change on it before it is saved, as it started.
+    const editable = ["title", "description", "dueDate", "completed", "labels", "assignees"];
+    const startedAs = JSON.stringify(editable.map((k) => card[k]));
+    const ids = this.api.standIn(tmpId);
+    this.store.addStandIn(boardId, card);
     const body = document.querySelector(`.list[data-list-id="${CSS.escape(listId)}"] [data-list-body]`);
     let tempEl = null;
-    let titleEl = null;
-    if (body) {
-      tempEl = document.createElement("div");
-      tempEl.className = "card card-saving";
-      tempEl.title = "Saving…";
-      // The temp id is replaced with the real one once the server confirms, so
-      // an in-place sync can recognise this node as the same card.
-      tempEl.dataset.cardId = card.id;
-      titleEl = document.createElement("div");
-      titleEl.className = "card-title text-sm leading-snug";
-      titleEl.textContent = title;
-      tempEl.appendChild(titleEl);
+    if (body && list && this.store.activeBoardId === boardId) {
+      tempEl = this.buildCardEl(card, list, board, this.canEdit());
       body.appendChild(tempEl);
       // In view (with the field below it, above a phone's keyboard).
       requestAnimationFrame(() => KanbanApp.revealRange(tempEl, reveal || tempEl));
-      this.drag.bindCard(tempEl, card, listId);
-      tempEl.addEventListener("click", () => { const b = this.store.activeBoard; if (b) this.modal.open(b, card.id); });
       this.drag.patchCount(listId, 1);
     }
+    const current = () => document.querySelector(`#lists .card[data-card-id="${CSS.escape(tmpId)}"]`) || tempEl;
     return {
-      setTitle: (text) => { card.title = text; if (titleEl) titleEl.textContent = text; },
+      setTitle: (text) => {
+        card.title = text;
+        const el = current();
+        const t = el?.querySelector(".card-title");
+        if (t) t.textContent = text;
+      },
       saved: (boardId, realId) => {
-        card.id = realId;
-        // Keep the node's id in step, so a later in-place sync matches this node
-        // to the server's card instead of treating it as a new one.
-        if (tempEl) tempEl.dataset.cardId = realId;
-        // The stand-in was only a title. Swap in a real card element (tick,
-        // labels, people, date, badges), so what is set on the new card next
-        // shows on the board at once, not after the next full redraw.
+        ids.saved(realId);
+        // The stand-in leaves the store; what was changed on it meanwhile
+        // goes over to the real card (those changes are on their way to the
+        // server, waiting for this id), so nothing flicks back.
+        const stand = this.store.dropStandIn(boardId, tmpId) || card;
         const board = this.store.boards.find((b) => b.id === boardId);
         const real = board?.cards?.find((c) => c.id === realId);
-        const list = board?.lists?.find((l) => l.id === listId);
-        const sel = `#lists .card[data-card-id="${CSS.escape(realId)}"]`;
-        if (tempEl && !tempEl.isConnected) {
-          // A redraw took the stand-in away meanwhile (a poll that came before
-          // the card was saved): the store has the card now, so show it.
-          if (this.store.activeBoardId === boardId) this.syncBoard();
-          document.querySelector(sel)?.classList.add("just-added");
-        } else if (tempEl && [...document.querySelectorAll(sel)].some((x) => x !== tempEl)) {
-          // A poll after the save but before this reply already drew the card:
-          // the stand-in goes, so it does not show twice.
-          tempEl.remove();
-          document.querySelector(sel)?.classList.add("just-added");
-        } else if (tempEl && real && list) {
-          const el = this.buildCardEl(real, list, board, this.canEdit());
-          el.classList.add("just-added"); // saved: a short flash of the accent
-          tempEl.replaceWith(el);
-          // The real card is taller than the stand-in: keep it in view.
-          if (reveal && document.activeElement === reveal) requestAnimationFrame(() => KanbanApp.revealRange(el, reveal));
+        if (real && JSON.stringify(editable.map((k) => stand[k])) !== startedAs) {
+          const start = JSON.parse(startedAs);
+          editable.forEach((k, i) => { if (JSON.stringify(stand[k]) !== JSON.stringify(start[i])) real[k] = stand[k]; });
         }
+        this.modal.cardSaved?.(boardId, tmpId, realId);
+        const list = board?.lists?.find((l) => l.id === (real?.listId || listId));
+        const sel = `#lists .card[data-card-id="${CSS.escape(realId)}"]`;
+        const swap = () => {
+          const el = document.querySelector(`#lists .card[data-card-id="${CSS.escape(tmpId)}"]`);
+          if (!el) {
+            // A redraw took the stand-in away meanwhile: the store has the
+            // card now, so show it.
+            if (this.store.activeBoardId === boardId) this.syncBoard();
+            document.querySelector(sel)?.classList.add("just-added");
+          } else if ([...document.querySelectorAll(sel)].some((x) => x !== el)) {
+            // A poll after the save but before this reply already drew the
+            // card: the stand-in goes, so it does not show twice.
+            el.remove();
+            document.querySelector(sel)?.classList.add("just-added");
+          } else if (real && list) {
+            const fresh = this.buildCardEl(real, list, board, this.canEdit());
+            fresh.classList.add("just-added"); // saved: a short flash of the accent
+            el.replaceWith(fresh);
+            // The real card is taller than the stand-in: keep it in view.
+            if (reveal && document.activeElement === reveal) requestAnimationFrame(() => KanbanApp.revealRange(fresh, reveal));
+          } else {
+            el.dataset.cardId = realId;
+            el.classList.remove("card-saving");
+          }
+        };
+        // In the hand (or gliding into place): swapped once it is down.
+        const held = current();
+        if (held?.classList.contains("dragging") || this.drag.dragCard?.cardId === tmpId) {
+          const wait = () => (this.drag.dragCard ? setTimeout(wait, 100) : setTimeout(swap, 500));
+          wait();
+        } else swap();
       },
       failed: () => {
-        if (tempEl?.isConnected) { tempEl.remove(); this.drag.patchCount(listId, -1); }
+        ids.failed();
+        this.store.dropStandIn(boardId, tmpId);
+        const el = current();
+        if (el?.isConnected) { el.remove(); this.drag.patchCount(el.closest?.(".list")?.dataset.listId || listId, -1); }
+        if (this.modal.cardId === tmpId) this.modal.close({ save: false });
       },
     };
   }
@@ -1901,7 +1934,7 @@ class KanbanApp {
     const title = (inp?.value || "").trim();
     if (!title) return;
     // Optimistic: the card shows at once; the server confirms.
-    const pending = this.pendingCard(listId, title, { reveal: inp });
+    const pending = this.pendingCard(listId, title, { reveal: inp, boardId });
     if (inp) { inp.value = ""; inp.focus(); }
     try {
       const d = await this.api.call("create_card", { boardId, listId, title });
@@ -3176,14 +3209,16 @@ class KanbanApp {
     if (words) {
       content.appendChild(Object.assign(document.createElement("div"), { className: "micro mt-3", textContent: "Content" }));
       content.appendChild(Object.assign(document.createElement("div"), {
-        className: "panel px-3 py-2 text-sm mt-1", textContent: words, style: "white-space:pre-wrap",
+        // A long address (a shared link) breaks anywhere rather than
+        // running out of the box, as it did on a phone.
+        className: "panel px-3 py-2 text-sm mt-1", textContent: words, style: "white-space:pre-wrap;overflow-wrap:anywhere;min-width:0",
       }));
     }
     if ((item.files || []).length) {
       content.appendChild(Object.assign(document.createElement("div"), { className: "micro mt-3", textContent: `Files (${item.files.length})` }));
       const list = Object.assign(document.createElement("div"), { className: "flex flex-col gap-1 mt-1" });
       item.files.forEach((f) => list.appendChild(Object.assign(document.createElement("div"), {
-        className: "text-sm panel px-2 py-1", textContent: `📎 ${f.name}  ${f.mime || ""}`,
+        className: "text-sm panel px-2 py-1", textContent: `📎 ${f.name}  ${f.mime || ""}`, style: "overflow-wrap:anywhere;min-width:0",
       })));
       content.appendChild(list);
     }
@@ -3685,6 +3720,8 @@ class KanbanApp {
     const card = board?.cards?.find((c) => c.id === cardId);
     if (!board || !card || this.e2e?.isEncrypted(board)) return false;
     if (!(board.myRole === "edit" || board.myRole === "admin")) return false;
+    // A card still being saved: asked once it has its id (addCard).
+    if (String(cardId).startsWith("tmp_")) return false;
     const url = KanbanApp.cardUrl(card.title, card.description);
     if (!url) return false;
     if (card.cover && !replace) return false;
@@ -4290,6 +4327,8 @@ class KanbanApp {
   buildCardEl(c, list, board, editable) {
     const ce = document.createElement("div");
     ce.className = "card";
+    // A stand-in the server is still saving: a little faint (pendingCard).
+    if (String(c.id).startsWith("tmp_")) { ce.classList.add("card-saving"); ce.title = "Saving…"; }
     ce.dataset.cardId = c.id;
     ce.tabIndex = 0;
     ce.setAttribute("role", "button");

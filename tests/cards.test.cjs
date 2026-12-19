@@ -1042,6 +1042,124 @@ const WATCH_LOGIN = () => {
   }, setup.boardId, bare.cid);
   ok(!late.during && !late.after && !late.inStore, 'a late poll does not show a deleted card again', JSON.stringify(late));
 
+  console.log('A card used before the server has it');
+  // The server is slow to answer create_card: the new card can be opened,
+  // renamed and moved meanwhile; each change waits for its real id.
+  const early = await p.evaluate(async (bid) => {
+    const app = window.app, store = app.store;
+    const board = store.boards.find((b) => b.id === bid);
+    const [L1, L2] = [...board.lists].sort((a, b) => a.order - b.order).map((l) => l.id);
+    const orig = window.fetch;
+    window.fetch = async (...a) => {
+      const r = await orig(...a);
+      if (/action=create_card/.test(String(a[0]?.url || a[0]))) await new Promise((res) => setTimeout(res, 1500));
+      return r;
+    };
+    const toasts = [];
+    const toast = app.toast.bind(app);
+    app.toast = (m, bad) => { toasts.push(m); return toast(m, bad); };
+    try {
+      const inp = document.getElementById(`new-card-${L1}`);
+      inp.value = 'Early bird';
+      const adding = app.addCard(bid, L1);
+      await new Promise((r) => requestAnimationFrame(r));
+      const el = document.querySelector('#lists .card.card-saving');
+      const tmpId = el?.dataset.cardId || '';
+      el?.querySelector('.card-title')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const opened = app.modal.cardId === tmpId && !document.getElementById('card-modal').classList.contains('hidden');
+      const title = document.getElementById('cm-title');
+      if (title) { title.value = 'Early bird, renamed'; title.dispatchEvent(new Event('input', { bubbles: true })); }
+      app.modal.close();
+      const onBoard = document.querySelector(`#lists .card[data-card-id="${tmpId}"] .card-title`)?.textContent;
+      const moving = app.moveCard(bid, tmpId, L2, 0);
+      await adding; await moving;
+      await new Promise((r) => setTimeout(r, 400));
+      const srv = await orig('api/index.php?action=list_boards', { credentials: 'same-origin' }).then((x) => x.json());
+      const sb = srv.boards.find((b) => b.id === bid);
+      const made = sb.cards.filter((c) => /^Early bird/.test(c.title));
+      return {
+        tmp: tmpId.startsWith('tmp_'), opened, onBoard, toasts,
+        count: made.length, title: made[0]?.title, inL2: made[0]?.listId === L2,
+        stale: store.boards.find((b) => b.id === bid).cards.some((c) => String(c.id).startsWith('tmp_')),
+        domTmp: !!document.querySelector('#lists .card[data-card-id^="tmp_"]'),
+      };
+    } finally { window.fetch = orig; app.toast = toast; }
+  }, setup.boardId);
+  ok(early.tmp && early.opened && !early.toasts.some((t) => /still being saved/.test(t)), 'a card still being saved opens at once', JSON.stringify(early));
+  ok(early.onBoard === 'Early bird, renamed', 'renaming it shows on the board at once', early.onBoard);
+  ok(early.count === 1 && early.title === 'Early bird, renamed' && early.inL2, 'the rename and the move reach the server, once, after the card is made', JSON.stringify(early));
+  ok(!early.stale && !early.domTmp, 'no stand-in is left behind', JSON.stringify(early));
+
+  console.log('Dragging over the gaps');
+  const gap = await p.evaluate(async (bid) => {
+    const app = window.app, store = app.store;
+    const board = store.boards.find((b) => b.id === bid);
+    const [L1, L2] = [...board.lists].sort((a, b) => a.order - b.order).map((l) => l.id);
+    const src = document.querySelector(`.list[data-list-id="${L1}"] .card`);
+    const id = src.dataset.cardId;
+    const body = document.querySelector(`.list[data-list-id="${L2}"] [data-list-body]`);
+    const dt = new DataTransfer();
+    const ev = (type, el, y) => { const e = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: 300, clientY: y }); el.dispatchEvent(e); return e; };
+    ev('dragstart', src, 0);
+    await new Promise((r) => requestAnimationFrame(r));
+    const r = body.getBoundingClientRect();
+    ev('dragover', body, r.top + 2);
+    // Over the strip between the lists, then the top bar: the drag is taken
+    // there too (no "no drop" sign), and the marker stays where it was.
+    const overGap = ev('dragover', document.getElementById('lists'), r.top + 2);
+    const overBar = ev('dragover', document.querySelector('header') || document.body, 5);
+    const markerIn = document.querySelector('.card-drop-marker')?.closest('.list')?.dataset.listId;
+    ev('drop', document.getElementById('lists'), r.top + 2);
+    ev('dragend', src, 0);
+    await new Promise((res) => setTimeout(res, 900));
+    const card = store.boards.find((b) => b.id === bid).cards.find((c) => c.id === id);
+    return { gapTaken: overGap.defaultPrevented, barTaken: overBar.defaultPrevented, effect: dt.dropEffect, markerIn, L2, landed: card?.listId === L2,
+      inDom: !!document.querySelector(`.list[data-list-id="${L2}"] .card[data-card-id="${id}"]`) };
+  }, setup.boardId);
+  ok(gap.gapTaken && gap.barTaken, 'a card dragged over a gap or the top bar is taken (no "no drop" sign)', JSON.stringify(gap));
+  ok(gap.landed && gap.inDom, 'let go over a gap, it lands where the marker shows', JSON.stringify(gap));
+
+  console.log('Comments, oldest first');
+  const cOrder = await p.evaluate(async (bid) => {
+    const app = window.app;
+    const card = app.store.boards.find((b) => b.id === bid).cards.find((c) => !c.archived && !String(c.id).startsWith('tmp_'));
+    for (const t of ['First said', 'Then this']) {
+      const d = await app.api.call('add_comment', { boardId: bid, cardId: card.id, text: t });
+      app.store.updateBoardInPlace(d.board, true);
+    }
+    app.modal.open(app.store.boards.find((b) => b.id === bid), card.id);
+    await new Promise((r) => setTimeout(r, 200));
+    const texts = [...document.querySelectorAll('#cm-comments .cm-comment-text')].map((x) => x.textContent);
+    const box = document.getElementById('cm-comment');
+    const last = [...document.querySelectorAll('#cm-comments [data-comment]')].pop();
+    const below = last && box ? last.getBoundingClientRect().bottom <= box.getBoundingClientRect().top + 1 : false;
+    app.modal.close();
+    return { texts, below };
+  }, setup.boardId);
+  const fi = cOrder.texts.indexOf("First said"), th = cOrder.texts.indexOf("Then this");
+  ok(fi >= 0 && th > fi && th === cOrder.texts.length - 1 && cOrder.below, 'the newest comment is last, just above the box', JSON.stringify(cOrder));
+
+  console.log('A long shared link on a phone');
+  const vp = p.viewport();
+  await p.setViewport({ width: 375, height: 760 });
+  const wide = await p.evaluate(async () => {
+    const app = window.app;
+    const url = 'https://example.com/' + 'a-very-long-path-segment-without-any-spaces'.repeat(6) + '?utm_source=share&id=1234567890';
+    app.openInbox({ id: 's_layout', title: '', text: '', url, files: [{ name: 'x'.repeat(120) + '.pdf', mime: 'application/pdf', bytes: new ArrayBuffer(1) }] }, true);
+    await new Promise((r) => setTimeout(r, 200));
+    const dialog = document.querySelector('#inbox-modal .modal-card');
+    const boxes = [...document.querySelectorAll('#inbox-content .panel')];
+    const res = {
+      fits: boxes.length > 0 && boxes.every((b) => b.scrollWidth <= b.clientWidth + 1 && b.getBoundingClientRect().right <= dialog.getBoundingClientRect().right + 1),
+      dialog: dialog.scrollWidth <= dialog.clientWidth + 1,
+    };
+    document.querySelector('#inbox-modal [data-close-inbox]')?.click();
+    return res;
+  });
+  await p.setViewport(vp);
+  ok(wide.fits && wide.dialog, 'a long link and file name wrap inside the share dialog', JSON.stringify(wide));
+
   // A new card is faint while it saves, without a spinner; a dragged card
   // has a clear outline.
   const looks = await p.evaluate(() => {

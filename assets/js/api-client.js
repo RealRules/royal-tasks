@@ -56,6 +56,8 @@ class ApiClient {
     this.opLog = false;
     /** This sign-in stays on this device ("Keep me signed in"; from `me`/`login`). */
     this.remembered = true;
+    /** A card on screen before the server has it: tmp id => { promise of its real id, resolved }. */
+    this.standIns = new Map();
     /** How many writes wait for the connection (sendLater); onPending(n) is told. */
     this.waiting = 0;
     /** Writes sent through call() and not yet answered (queued ones included). */
@@ -158,6 +160,12 @@ class ApiClient {
    */
   beacon(action, params = {}) {
     if (this.sessionDead || !this.csrfToken || ApiClient.READ_ONLY.has(action)) return;
+    // A card not saved yet: nothing to send for it now (the queue sends it later).
+    if (typeof params?.cardId === "string" && params.cardId.startsWith("tmp_")) {
+      const real = this.realCardId(params.cardId);
+      if (real === params.cardId) return;
+      params = { ...params, cardId: real };
+    }
     try {
       if (this.beforeSend) params = this.beforeSend(action, params) || params;
       fetch(`${this.base}?action=${encodeURIComponent(action)}`, {
@@ -206,13 +214,44 @@ class ApiClient {
     all.forEach((w) => w());
   }
 
+  /**
+   * A card just added is on screen under a stand-in id (`tmp_`) before
+   * the server has made it, and can be dragged, opened and edited at once.
+   * A request that names it waits here for the real id (saved), or fails
+   * with the card (failed). Returns { saved(realId), failed(error) }.
+   */
+  standIn(tmpId) {
+    const entry = {};
+    entry.promise = new Promise((resolve, reject) => { entry.resolve = resolve; entry.reject = reject; });
+    entry.promise.catch(() => {});
+    this.standIns.set(tmpId, entry);
+    return {
+      saved: (realId) => { entry.real = realId; entry.resolve(realId); },
+      failed: (err) => { entry.reject(err || new Error("The card could not be saved.")); setTimeout(() => this.standIns.delete(tmpId), 60000); },
+    };
+  }
+
+  /** The real id of a card known by its stand-in id, once the server has it (else the id as it is). */
+  realCardId(id) {
+    return this.standIns.get(id)?.real || id;
+  }
+
+  /** The parameters with a stand-in card id replaced by the real one, waiting for it if need be. */
+  async withRealIds(params) {
+    const id = params?.cardId;
+    if (typeof id !== "string" || !id.startsWith("tmp_")) return params;
+    const entry = this.standIns.get(id);
+    if (!entry) throw new Error("That card was not saved.");
+    return { ...params, cardId: entry.real || await entry.promise };
+  }
+
   call(action, params = {}, options = {}) {
     if (ApiClient.READ_ONLY.has(action)) return this.send(action, params, options);
     // Every write not yet answered, also those queued behind one that waits
     // for the connection: what the red bar counts while offline.
     this.unsent++;
     this.onPending?.(this.waiting);
-    const p = this.queued(params?.boardId, () => this.send(action, params, options));
+    const p = this.queued(params?.boardId, async () => this.send(action, await this.withRealIds(params), options));
     const settle = () => { this.unsent--; this.onPending?.(this.waiting); };
     p.then(settle, settle);
     return p;
@@ -379,7 +418,7 @@ class ApiClient {
    * `onProgress(sent, total)` reports the bytes sent as they go.
    */
   upload(action, params, formData, { onProgress } = {}) {
-    return this.queued(params?.boardId, () => this.sendUpload(action, params, formData, onProgress));
+    return this.queued(params?.boardId, async () => this.sendUpload(action, await this.withRealIds(params), formData, onProgress));
   }
 
   /**

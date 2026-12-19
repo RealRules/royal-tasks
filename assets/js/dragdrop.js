@@ -30,6 +30,27 @@ class DragDrop {
     // under the cursor). Listening to both keeps the follower smooth.
     this.track = (e) => this.moveLayer(e);
     document.addEventListener("dragover", this.track, true);
+
+    // While a card or list is dragged the whole page takes it: wherever the
+    // pointer is (the gap between two lists, the top bar), the drop marker
+    // stays where it was. Only the lists accepted the drag, so the pointer
+    // turned to the "no drop" sign each time it crossed a gap, a flicker on
+    // Windows. Let go there, it lands where the marker shows.
+    document.addEventListener("dragover", (e) => {
+      if (!this.dragCard && !this.dragListId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+    });
+    document.addEventListener("drop", (e) => {
+      if (!this.dragCard && !this.dragListId) return;
+      e.preventDefault(); // never as text into a field
+      const target = this.dragCard
+        ? this.marker?.closest(".list")
+        : document.getElementById("lists");
+      // Handed to the list (or the strip) the marker is in, as if dropped
+      // there; it does not bubble back here.
+      if (target) target.dispatchEvent(new Event("drop", { cancelable: true }));
+    });
   }
   get store() { return this.app.store; }
 
@@ -187,8 +208,8 @@ class DragDrop {
     el.draggable = true;
     el.addEventListener("dragstart", (e) => {
       if (!this.app.canEdit()) { e.preventDefault(); return; }
-      // A card just added and not saved yet has no real id to move.
-      if (String(card.id).startsWith("tmp_")) { e.preventDefault(); return; }
+      // A card just added and not saved yet moves too: the move waits for
+      // its real id (ApiClient.standIn).
       this.dragCard = { cardId: card.id, fromListId: listId };
       e.dataTransfer.effectAllowed = "move";
       try { e.dataTransfer.setData("text/plain", card.id); } catch {}

@@ -808,9 +808,9 @@ class CardModal {
     root.classList.add("flex");
   }
 
-  /** The comment list, newest first. Nothing at all when there are none. */
+  /** The comment list, oldest first: the newest is at the bottom, just above the box it was written in. Nothing at all when there are none. */
   commentsHtml(card) {
-    return (card.comments || []).slice().reverse().map((m) => `
+    return (card.comments || []).map((m) => `
           <div class="panel px-3 py-2 text-sm" data-comment="${this.esc(m.id)}">
             <div class="flex items-center gap-2">
               <div class="micro flex-1">${this.esc(m.username)} · ${this.esc(KanbanApp.localTime(m.createdAt))}${m.editedAt
@@ -916,6 +916,21 @@ class CardModal {
     if (Object.keys(fields).length) this.saveFields(card.id, fields);
   }
   get store() { return this.app.store; }
+
+  /**
+   * A card opened (or changed) while the server was still making it now has
+   * its real id: the dialog and the checklist changes on their way follow
+   * it. Their requests already wait for that id (ApiClient.standIn).
+   */
+  cardSaved(boardId, tmpId, realId) {
+    for (const op of this.itemOps || []) if (op.boardId === boardId && op.cardId === tmpId) op.cardId = realId;
+    if (this.board?.id === boardId && this.cardId === tmpId) {
+      this.cardId = realId;
+      this.board = this.store.boards.find((b) => b.id === boardId) || this.board;
+      this.applyItemOps();
+      if (!this.root.classList.contains("hidden")) this.followBoard();
+    } else this.applyItemOps();
+  }
 
   open(board, cardId) {
     // A card the board does not hold (yet): one just added, still being
