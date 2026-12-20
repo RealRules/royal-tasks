@@ -327,13 +327,23 @@ final class BoardService
     public function unshare(array $user, string $boardId, string $targetUserId): array
     {
         $b = $this->getBoardOrFail($boardId);
+        // Only someone on the board gets this far: removing oneself was not
+        // checked at all, so anyone who knew a board's id was answered with
+        // the whole board (and moved its version). The same answer as for a
+        // board that does not exist, so it tells nothing either.
+        if (!Helpers::canView($user, $b)) {
+            Helpers::fail('Board not found.', 404);
+        }
         // Members may always remove themselves; removing anyone else is the
         // owner's call.
-        if ($targetUserId !== ($user['id'] ?? null) && !Helpers::canAdminBoard($user, $b)) {
+        $self = $targetUserId === ($user['id'] ?? null);
+        if (!$self && !Helpers::canAdminBoard($user, $b)) {
             Helpers::fail('Only the board owner can change sharing.', 403);
         }
         $b['members'] = array_values(array_filter($b['members'], fn($m) => ($m['userId'] ?? null) !== $targetUserId));
-        return $this->persist($b, $user);
+        $saved = $this->persist($b, $user);
+        // Someone who has just left the board is not sent its content.
+        return Helpers::canView($user, $saved) ? $saved : ['id' => $boardId, 'left' => true];
     }
 
     // ---------- board encryption keys ----------

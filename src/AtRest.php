@@ -29,6 +29,13 @@ declare(strict_types=1);
 final class AtRest
 {
     public const PREFIX = 'rk1:';
+    /**
+     * Without a key, text that begins like a sealed value ("rk1:", or this
+     * prefix itself) is stored behind this prefix, which open() takes off:
+     * stored as it was, every read of its board took it for a sealed value
+     * and failed. Only ever written without a key.
+     */
+    public const PLAIN_PREFIX = 'rk0:';
     private const CIPHER = 'aes-256-gcm';
 
     private static ?string $key = null;
@@ -81,8 +88,12 @@ final class AtRest
      */
     public static function seal(string $plain, string $aad): string
     {
-        if ($plain === '' || self::$key === null) {
+        if ($plain === '') {
             return $plain;
+        }
+        if (self::$key === null) {
+            return str_starts_with($plain, self::PREFIX) || str_starts_with($plain, self::PLAIN_PREFIX)
+                ? self::PLAIN_PREFIX . $plain : $plain;
         }
         $iv = random_bytes(12);
         $tag = '';
@@ -99,6 +110,9 @@ final class AtRest
      */
     public static function open(string $value, string $aad): string
     {
+        if (str_starts_with($value, self::PLAIN_PREFIX)) {
+            return substr($value, strlen(self::PLAIN_PREFIX)); // see PLAIN_PREFIX
+        }
         if (!self::isSealed($value)) {
             return $value;
         }
@@ -118,6 +132,8 @@ final class AtRest
 
     /** Marks a file in uploads/ as sealed: magic, then iv(12) || tag(16) || ciphertext. */
     public const FILE_MAGIC = "RKF1";
+    /** As PLAIN_PREFIX, for a file stored without a key whose own bytes begin with RKF1 (or this). */
+    public const FILE_PLAIN = "RKF0";
 
     /**
      * Encrypt a file's bytes. The AAD names the file ("file:<stored name>"),
@@ -129,7 +145,8 @@ final class AtRest
     public static function sealBytes(string $data, string $aad): string
     {
         if (self::$key === null) {
-            return $data;
+            return str_starts_with($data, self::FILE_MAGIC) || str_starts_with($data, self::FILE_PLAIN)
+                ? self::FILE_PLAIN . $data : $data;
         }
         $iv = random_bytes(12);
         $tag = '';
@@ -143,6 +160,9 @@ final class AtRest
     /** Decrypt a file's bytes; a file stored before the key existed passes through. */
     public static function openBytes(string $data, string $aad): string
     {
+        if (str_starts_with($data, self::FILE_PLAIN)) {
+            return substr($data, strlen(self::FILE_PLAIN)); // see FILE_PLAIN
+        }
         if (!str_starts_with($data, self::FILE_MAGIC)) {
             return $data;
         }

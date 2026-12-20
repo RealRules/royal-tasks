@@ -81,6 +81,13 @@ if (!empty($_FILES)) {
     } catch (RuntimeException) {
         $files = [];
     }
+    // Checked again once this share's files are on disk: shares arriving at
+    // the same moment each passed the check above, and together went past
+    // the cap. Over it now, this share's files go and it is refused.
+    if ($files && Uploads::inboxBytes() > RK_INBOX_MAX_BYTES) {
+        Uploads::deleteDir('inbox_' . $id);
+        rk_bounce('full');
+    }
 }
 
 if ($title === '' && $text !== '') {

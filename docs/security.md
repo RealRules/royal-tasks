@@ -78,7 +78,7 @@ every other session and remembered device. An administrator can turn
 
 | Area | How it works |
 | --- | --- |
-| Code and config | PHP files are executed, never sent. The installer adds deny rules (`.htaccess`) for the root and `src/`, and prints the rules for nginx. |
+| Code and config | PHP files are executed, never sent. The installer adds deny rules (`.htaccess`) for the root and `src/`, and prints the rules for nginx. The development server's router (`router.php`) refuses the same files under any spelling (case, backslashes, trailing dots). |
 | Attachments | Served only through `api/file.php`, which applies the board access check. Stored under random names, never listed, with a deny `.htaccess`; a removed attachment's address stops working at once. `uploads/` can live outside the web root (`upload_dir` in `config.php`). |
 | Sessions | `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, scoped to the app's folder. The session id is renewed at sign-in, sign-out and password change. "Keep me signed in" (a box on the sign-in form) uses a per-device token, stored only as a hash, that a password change revokes; unticked, you are signed out when the browser closes and no board keys are kept on the device. |
 | CSRF | Every change must be a `POST` carrying the session's token in `X-CSRF-Token`; Origin and Referer are checked as well. |

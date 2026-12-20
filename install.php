@@ -212,6 +212,13 @@ function rk_i_htaccess_root(): string
         '    Header always set X-Frame-Options "DENY"',
         '    Header always setifempty Cross-Origin-Opener-Policy "same-origin"',
         '    Header always setifempty Cross-Origin-Resource-Policy "same-origin"',
+        '    # The app\'s own files are checked with the server on every load (a',
+        '    # short 304 when unchanged). Without a Cache-Control, browsers keep',
+        '    # them for a guessed time, days for a file not changed in weeks, and',
+        '    # an installed app on a phone went on running the old version.',
+        '    <FilesMatch "\.(html|js|mjs|css|json|webmanifest)$">',
+        '        Header set Cache-Control "no-cache"',
+        '    </FilesMatch>',
         '</IfModule>',
         '',
     ]);
@@ -296,6 +303,12 @@ function rk_i_nginx_rules(string $base): string
         'location = ' . $base . '/config.example.php { deny all; }',
         'location ^~ ' . $base . '/uploads/ { deny all; }',
         'location ~ /\. { deny all; }',
+        '',
+        '# The app\'s own files are checked with the server on every load, so a',
+        '# new version reaches every browser at once. Last: regex locations match',
+        '# in order, and every deny above must win. (`expires`, not add_header:',
+        '# an add_header here would drop the ones above for these files.)',
+        'location ~* ^' . $base . '/.*\.(html|js|mjs|css|json|webmanifest)$ { expires -1; }',
     ]);
 }
 

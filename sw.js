@@ -4,7 +4,7 @@
    fallback. A cache-first worker will happily serve a stale stylesheet
    forever after a rebuild, which silently breaks the page; correctness of
    what you see beats saving a round trip on localhost. */
-const CACHE = "royal-kanban-v7";
+const CACHE = "royal-kanban-v8";
 const CORE = [
   "./",
   "./index.html",
@@ -157,8 +157,17 @@ self.addEventListener("fetch", (e) => {
   // API, uploads and file serving always hit the network (never stale, never cached).
   if (url.pathname.includes("/api/") || url.pathname.includes("/uploads/")) return;
 
+  // Asked of the server every time (cache: "no-cache": a short 304 when
+  // unchanged). Plain fetch(e.request) took the browser's HTTP cache, which,
+  // when the server sends no Cache-Control (Apache's default for static
+  // files), keeps a file for a guessed while: days for one not changed in
+  // weeks, so an installed app went on running the old version that long.
+  // A navigation cannot be rebuilt with options, so it goes by its address.
+  const fresh = e.request.mode === "navigate"
+    ? fetch(e.request.url, { cache: "no-cache", credentials: "same-origin" })
+    : fetch(e.request, { cache: "no-cache" });
   e.respondWith(
-    fetch(e.request)
+    fresh
       .then((res) => {
         if (res && res.ok && res.type === "basic") {
           const copy = res.clone();

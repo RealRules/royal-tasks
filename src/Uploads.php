@@ -352,6 +352,11 @@ final class Uploads
         if (!$fresh && str_starts_with($data, AtRest::FILE_MAGIC)) {
             return false;
         }
+        // Stored without a key behind the escape (its own bytes began with
+        // the magic): the file's real bytes are what gets sealed.
+        if (str_starts_with($data, AtRest::FILE_PLAIN)) {
+            $data = substr($data, strlen(AtRest::FILE_PLAIN));
+        }
         // Write beside it and rename, so a crash never leaves half a file.
         $tmp = $path . '.sealing';
         if (@file_put_contents($tmp, AtRest::sealBytes($data, self::fileAad($path)), LOCK_EX) === false) {
@@ -428,7 +433,12 @@ final class Uploads
         @rmdir($real);
     }
 
-    /** Total bytes held by every pending share-inbox folder. */
+    /**
+     * Total bytes held by every pending share-inbox folder. Read from disk
+     * each call: it changes between two calls (share-target.php checks again).
+     *
+     * @phpstan-impure
+     */
     public static function inboxBytes(): int
     {
         $total = 0;

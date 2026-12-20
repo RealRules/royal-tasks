@@ -1049,8 +1049,12 @@ function bs_restore_uploads(S3 $s3, string $prefix, array $args): void
     }
     foreach ($remote as $key => $info) {
         $rel = substr($key, strlen($prefix . 'uploads/'));
-        // Names come from the bucket: never let one climb out of uploads/.
-        if (!preg_match('#^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$#', $rel) || preg_match('#(^|/)\.\.?(/|$)#', $rel)) {
+        // Names come from the bucket: never let one climb out of uploads/,
+        // and never write a dotfile (.htaccess, .user.ini) or the blank
+        // index.html: those are the folder's guards, written by the app (and
+        // never backed up), and one from the bucket could replace the deny rule.
+        if (!preg_match('#^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$#', $rel) || preg_match('#(^|/)\.#', $rel)
+            || preg_match('#(^|/)index\.html$#i', $rel)) {
             bs_log("Skipped an object with an unexpected name: $key");
             continue;
         }

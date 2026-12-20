@@ -58,7 +58,9 @@ return [
     // default): a web request gets a 404 and nothing runs. Otherwise a random
     // secret of at least 32 characters, e.g. from
     //   php -r "echo bin2hex(random_bytes(24));"
-    // which the request must send: ?key=... or the X-Backup-Key header.
+    // which the request must send: the X-Backup-Key header, or ?key=... when
+    // the scheduler can only call an address (a key in the address ends up
+    // in web server logs, so use the header where you can).
     'web_key' => '',
 ];
 

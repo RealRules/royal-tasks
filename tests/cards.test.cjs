@@ -984,6 +984,93 @@ const WATCH_LOGIN = () => {
   await p.keyboard.press('Escape');
   await sleep(300);
 
+  console.log('A card opened while it was being saved, deleted from its dialog');
+  // The dialog's buttons were wired with the stand-in: once saved, Delete
+  // looked for the tmp_ id and quietly did nothing.
+  const delEarly = await p.evaluate(async (bid) => {
+    const app = window.app, store = app.store;
+    const board = store.boards.find((b) => b.id === bid);
+    const L1 = [...board.lists].sort((a, b) => a.order - b.order)[0].id;
+    const orig = window.fetch;
+    window.fetch = async (...a) => {
+      const r = await orig(...a);
+      if (/action=create_card/.test(String(a[0]?.url || a[0]))) await new Promise((res) => setTimeout(res, 800));
+      return r;
+    };
+    try {
+      const inp = document.getElementById(`new-card-${L1}`);
+      inp.value = 'Short-lived';
+      const adding = app.addCard(bid, L1);
+      await new Promise((r) => requestAnimationFrame(r));
+      const tmpId = document.querySelector('#lists .card.card-saving')?.dataset.cardId || '';
+      app.modal.open(store.boards.find((b) => b.id === bid), tmpId);
+      await adding;
+      await new Promise((r) => setTimeout(r, 200));
+      const realId = app.modal.cardId;
+      document.getElementById('cm-delete')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      document.querySelector('#confirm-modal [data-confirm-ok]')?.click();
+      await new Promise((r) => setTimeout(r, 900));
+      const srv = await orig('api/index.php?action=list_boards', { credentials: 'same-origin' }).then((x) => x.json());
+      return {
+        tmp: tmpId.startsWith('tmp_'), saved: !!realId && !realId.startsWith('tmp_'),
+        closed: document.getElementById('card-modal').classList.contains('hidden'),
+        inStore: store.boards.find((b) => b.id === bid).cards.some((c) => c.title === 'Short-lived'),
+        onServer: srv.boards.find((b) => b.id === bid).cards.some((c) => c.title === 'Short-lived'),
+      };
+    } finally { window.fetch = orig; }
+  }, setup.boardId);
+  ok(delEarly.tmp && delEarly.saved && delEarly.closed && !delEarly.inStore && !delEarly.onServer,
+    'Delete in the dialog works on a card opened before it was saved', JSON.stringify(delEarly));
+
+  console.log('A checklist item dragged before the server has it');
+  const freshCard = await p.evaluate(async (bid) => {
+    const app = window.app, b = app.store.boards.find((x) => x.id === bid);
+    let d = await app.api.call('create_card', { boardId: bid, listId: b.lists[0].id, title: 'Fresh item' });
+    const cid = d.card.id;
+    d = await app.api.call('add_checklist', { boardId: bid, cardId: cid, title: 'Steps' });
+    const kid = d.board.cards.find((c) => c.id === cid).checklists[0].id;
+    for (const t of ['alpha', 'beta']) d = await app.api.call('add_item', { boardId: bid, cardId: cid, checklistId: kid, text: t });
+    app.store.updateBoardInPlace(d.board);
+    return { cid, kid };
+  }, setup.boardId);
+  await sleep(300);
+  await p.click(`#lists .card[data-card-id="${freshCard.cid}"] .card-title`);
+  await p.waitForSelector('#card-modal [data-drag-item]');
+  await sleep(300);
+  // The server is slow to answer add_item: the new row is still faint.
+  await p.evaluate((kid) => {
+    const app = window.app;
+    window.__origFetch = window.fetch;
+    window.fetch = async (...a) => {
+      const r = await window.__origFetch(...a);
+      if (/action=add_item/.test(String(a[0]?.url || a[0]))) await new Promise((res) => setTimeout(res, 1500));
+      return r;
+    };
+    app.modal.queueItemOp({ kind: 'add', checklistId: kid, text: 'gamma', tempId: 'tmp_' + Math.random().toString(36).slice(2, 10) });
+  }, freshCard.kid);
+  await sleep(100);
+  const pendRows = await p.$$eval('#cm-checklists .check-item', (els) => els.map((e) => { const r = e.getBoundingClientRect(); return { y: r.y, h: r.height, pending: e.classList.contains('pending') }; }));
+  const pGrip = await (await p.$$('#cm-checklists [data-drag-item]'))[2].boundingBox();
+  await p.mouse.move(pGrip.x + pGrip.width / 2, pGrip.y + pGrip.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(pGrip.x + pGrip.width / 2, pendRows[0].y + 2, { steps: 8 });
+  const lifted = await p.evaluate(() => !!document.querySelector('.item-drag-layer'));
+  await p.mouse.up();
+  await sleep(300);
+  const shown = await p.$$eval('#cm-checklists .check-item', (els) => els.map((e) => (e.querySelector('.rk-linkify')?.textContent || '').trim()));
+  const freshSrv = await p.evaluate(async (bid, cid) => {
+    await window.app.modal.itemChain;
+    window.fetch = window.__origFetch;
+    const srv = await fetch('api/index.php?action=list_boards', { credentials: 'same-origin' }).then((x) => x.json());
+    return srv.boards.find((b) => b.id === bid).cards.find((c) => c.id === cid).checklists[0].items.map((i) => i.text);
+  }, setup.boardId, freshCard.cid);
+  ok(pendRows[2]?.pending && lifted, 'a new item still being saved can be picked up', JSON.stringify({ pendRows, lifted }));
+  ok(shown[0] === 'gamma', `it lands where it is dropped (${shown.join(', ')})`);
+  ok(freshSrv.join(',') === 'gamma,alpha,beta', `and the server has it there, once (${freshSrv.join(', ')})`);
+  await p.keyboard.press('Escape');
+  await sleep(300);
+
   console.log('Files: added and removed without a flash');
   const fileCard = await p.evaluate(async (bid) => {
     const app = window.app, b = app.store.boards.find((x) => x.id === bid);

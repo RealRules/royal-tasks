@@ -928,6 +928,11 @@ class CardModal {
       this.cardId = realId;
       this.board = this.store.boards.find((b) => b.id === boardId) || this.board;
       this.applyItemOps();
+      // The dialog's buttons were wired with the stand-in, by then dropped
+      // from the board: Delete looked for its tmp_ id, found nothing and did
+      // nothing until the card was opened again. They hold the saved card
+      // from here on, its id included.
+      if (this.boundCard?.id === tmpId) Object.assign(this.boundCard, this.card || { id: realId });
       if (!this.root.classList.contains("hidden")) this.followBoard();
     } else this.applyItemOps();
   }
@@ -2271,6 +2276,9 @@ class CardModal {
   }
 
   bind(card) {
+    // The card the handlers below were made with (cardSaved brings it over
+    // to the real card when it was a stand-in).
+    this.boundCard = card;
     const q = (s) => this.root.querySelector(s);
     const api = this.app.api, store = this.store;
 
@@ -2454,7 +2462,7 @@ class CardModal {
     });
     q("#cm-move-board")?.addEventListener("click", () => this.moveToBoard(card.id));
     q("#cm-archive")?.addEventListener("click", async () => {
-      const archived = !card.archived;
+      const archived = !(this.card || card).archived;
       if (!(await this.app.confirmDialog(`${archived ? "Archive" : "Restore"} this card?`, { okLabel: archived ? "Archive" : "Restore" }))) return;
       try {
         const d = await api.call("archive_card", { boardId: this.board.id, cardId: card.id, archived });
@@ -2833,9 +2841,13 @@ class CardModal {
     // for the same item into the list.
     let row = grip.closest(".check-item");
     if (lists && !(row && lists.contains(row))) {
-      row = lists.querySelector(`.check-item[data-item-row="${CSS.escape(itemId)}"]`);
+      // A new item saved in between is drawn again under its real id.
+      row = lists.querySelector(`.check-item[data-item-row="${CSS.escape(itemId)}"]`)
+        || lists.querySelector(`.check-item[data-item-row="${CSS.escape(this.resolveItemId(itemId))}"]`);
     }
-    if (!row || !lists || !lists.contains(row) || row.classList.contains("pending")) return;
+    // A new item not saved yet drags like any other: its move is an op queued
+    // after its add, so it goes out with the item's real id (resolveItemId).
+    if (!row || !lists || !lists.contains(row)) return;
     if (row.getBoundingClientRect().width === 0) return;
     const fromList = row.parentElement.dataset.items;
     const fromIndex = [...row.parentElement.children].indexOf(row);

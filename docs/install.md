@@ -311,7 +311,19 @@ location = /config.php { deny all; }
 location = /config.example.php { deny all; }
 location ^~ /uploads/ { deny all; }
 location ~ /\. { deny all; }
+
+# The app's own files are checked with the server on every load, so a new
+# version reaches every browser at once. Keep this last: regex locations
+# match in order, and the deny rules above must win.
+location ~* ^/.*\.(html|js|mjs|css|json|webmanifest)$ { expires -1; }
 ```
+
+Without a `Cache-Control` header a browser keeps the app's scripts for a
+time it guesses, days for a file that had not changed in weeks, and an app
+installed on a phone went on running the old version that long. The
+installer's `.htaccess` sends `Cache-Control: no-cache` for them on Apache
+(with mod_headers); an installation made before 1.2.5 does not have that
+line, but the app's service worker now asks the server every time anyway.
 
 An example Apache vhost and php-fpm pool are in `deploy/`.
 

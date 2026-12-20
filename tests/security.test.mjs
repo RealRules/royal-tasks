@@ -159,6 +159,32 @@ const filesIn = (boardId) => {
     await R.login(name, tmpPw);
     const again = await R.post('create_card', { boardId: bid2, listId: b2.board.lists[0].id, title: 'Once', opId });
     ok(!again.ok && again.mustChangePassword && !again.board, 'sending it again is refused until the password is changed', JSON.stringify(again).slice(0, 200));
+
+    console.log('Leaving a board');
+    const P = R; // signed in with the temporary password: sets a new one first
+    ok((await P.post('change_password', { currentPassword: tmpPw, newPassword: newPw + 'y' })).ok, 'the user sets a new password');
+    const adminId = lr.user?.id;
+    const before2 = (await P.get('list_boards')).boards?.find((x) => x.id === bid2)?.version;
+    const sneak = await admin.post('unshare_board', { boardId: bid2, userId: adminId });
+    ok(!sneak.ok && sneak._status === 404 && !sneak.board, 'someone not on the board cannot "leave" it (and is not sent it)', JSON.stringify(sneak).slice(0, 200));
+    const after2 = (await P.get('list_boards')).boards?.find((x) => x.id === bid2)?.version;
+    ok(before2 === after2, 'and its version does not move', `${before2} -> ${after2}`);
+    ok((await P.post('share_board', { boardId: bid2, username: ADMIN_USER, access: 'view' })).ok, 'the board shared with the administrator');
+    const leave = await admin.post('unshare_board', { boardId: bid2, userId: adminId });
+    ok(leave.ok && leave.board?.left === true && !leave.board?.lists && !leave.board?.cards, 'a member leaves, and is not sent the board', JSON.stringify(leave).slice(0, 200));
+    ok(!(await admin.get('list_boards')).boards?.some((x) => x.id === bid2), 'and no longer has it');
+
+    console.log('Private files on the development server (router.php)');
+    for (const p of ['/CONFIG.PHP', '/config.php.', '/config.php%20', '/Config.Php', '/assets%5C..%5Cconfig.php',
+      '/assets%5C..%5C.git%5Cconfig', '/x%5C.git%5Cconfig', '/uploads%5Cindex.html', '/UPLOADS/index.html',
+      '/AGENTS.MD', '/package.json', '/composer.json', '/SRC/Helpers.php', '/tests/security.test.mjs', '/%2egit/config']) {
+      const res = await fetch(ORIGIN + p, { redirect: 'manual' });
+      const body = await res.text();
+      ok(res.status === 404 && !/master_key|repositoryformatversion|<\?php/.test(body), `${p} is not served`, `${res.status}`);
+    }
+    for (const p of ['/', '/index.html', '/assets/js/app.js', '/manifest.json', '/sw.js', '/assets/vendor/libheif/libheif.wasm']) {
+      ok((await fetch(ORIGIN + p)).status === 200, `${p} still is`);
+    }
   } finally {
     await cleanup();
   }

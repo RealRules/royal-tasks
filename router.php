@@ -36,6 +36,11 @@ const RK_TYPES = [
     'woff' => 'font/woff',
     'woff2' => 'font/woff2',
     'txt' => 'text/plain; charset=utf-8',
+    // The viewers' libraries (assets/vendor): PDF.js and libheif.
+    'wasm' => 'application/wasm',
+    'bcmap' => 'application/octet-stream',
+    'pfb' => 'application/octet-stream',
+    'ttf' => 'font/ttf',
 ];
 
 // Files and folders that must never be served, mirroring install.php's
@@ -44,30 +49,41 @@ const RK_TYPES = [
 const RK_PRIVATE_FILES = [
     'config.php', 'config.example.php', 'README.md', 'Agents.md',
     'package.json', 'package-lock.json', 'CREDITS.md', 'SECURITY.md', 'configs3.example.php',
+    'configs3.php', 'backups3.php', 'composer.json', 'composer.lock', 'phpstan.neon',
 ];
 
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $path = rawurldecode($path);
+// As Windows reads a path: a backslash is a separator, and a name's trailing
+// dots and spaces are dropped ("config.php." is config.php). Every rule below
+// works on that form, case-insensitively, since the file system ignores case:
+// "/CONFIG.PHP" or "/uploads%5Cx" got past rules that matched exactly.
+$path = preg_replace('#[. ]+(?=/|$)#', '', str_replace('\\', '/', $path)) ?: '/';
+$path = '/' . ltrim($path, '/');
 
-// Never serve dotfiles (.htaccess, .user.ini and friends).
-if (preg_match('#(^|/)\.#', $path)) {
-    http_response_code(404);
-    exit;
+/** Whether a path (from the request, or of the file it resolved to) is one never served. */
+function rk_private(string $path): bool
+{
+    // Dotfiles (.htaccess, .user.ini, .git and friends).
+    if (preg_match('#(^|/)\.#', $path)) {
+        return true;
+    }
+    // Source, development and attachment folders. Attachments are served
+    // only through api/file.php, which applies the board access check.
+    if (preg_match('#^/(src|styles|scripts|deploy|node_modules|uploads|tests|vendor|docs)(/|$)#i', $path)) {
+        return true;
+    }
+    // Configuration and other private files.
+    return in_array(strtolower(basename($path)), array_map('strtolower', RK_PRIVATE_FILES), true);
 }
-// Source, development and attachment folders. Attachments are served only
-// through api/file.php, which applies the board access check.
-if (preg_match('#^/(src|styles|scripts|deploy|node_modules|uploads)(/|$)#i', $path)) {
-    http_response_code(404);
-    exit;
-}
-// Configuration and other private files.
-if (in_array(basename($path), RK_PRIVATE_FILES, true)) {
+
+if (rk_private($path)) {
     http_response_code(404);
     exit;
 }
 
 // PHP endpoints set their own headers.
-if (str_ends_with($path, '.php')) {
+if (str_ends_with(strtolower($path), '.php')) {
     return false;
 }
 
@@ -81,8 +97,17 @@ $real = realpath($target);
 if ($real === false || !is_file($real) || !str_starts_with($real, $root . DIRECTORY_SEPARATOR)) {
     rk_send($root . DIRECTORY_SEPARATOR . 'index.html', 'html', 200);
 }
+// The file it came to, checked again (another spelling of a private name
+// resolves to the same file), and only a static type this server knows:
+// never PHP source, never a document or data file.
+$rel = str_replace(DIRECTORY_SEPARATOR, '/', substr($real, strlen($root)));
+$ext = strtolower(pathinfo($real, PATHINFO_EXTENSION));
+if (rk_private($rel) || !isset(RK_TYPES[$ext])) {
+    http_response_code(404);
+    exit;
+}
 
-rk_send($real, strtolower(pathinfo($real, PATHINFO_EXTENSION)), 200);
+rk_send($real, $ext, 200);
 
 function rk_send(string $file, string $ext, int $status): never
 {

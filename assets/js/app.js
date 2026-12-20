@@ -582,9 +582,56 @@ class KanbanApp {
     }
   }
 
+  /**
+   * A new version of the app, looked for when the page comes back into view
+   * (at most every ten minutes) and once an hour while it stays open. An app
+   * installed on a phone is brought back from the background rather than
+   * loaded again, so it ran the version it started with for days. The build
+   * stamp is asked of the server itself (no-store), and the service worker
+   * is told to look for its own update. A new build reloads the page at
+   * once when nothing would be lost (no dialog open, no field being typed
+   * in, nothing waiting to be sent, nothing in the hand); otherwise a toast
+   * offers to.
+   */
+  bindUpdateCheck() {
+    const mine = window.RK_BUILD;
+    if (!mine) return;
+    let last = Date.now(), offered = "";
+    const check = async (force = false) => {
+      if (!force && Date.now() - last < 10 * 60 * 1000) return;
+      last = Date.now();
+      navigator.serviceWorker?.getRegistration?.().then((r) => r?.update()).catch(() => {});
+      let theirs = "";
+      try {
+        const res = await fetch("assets/js/build.js", { cache: "no-store", credentials: "same-origin" });
+        if (!res.ok) return;
+        theirs = (/RK_BUILD\s*=\s*"([^"]+)"/.exec(await res.text()) || [])[1] || "";
+      } catch { return; } // offline: the connection bar says so
+      if (!theirs || theirs === mine) return;
+      if (this.quietToReload()) { location.reload(); return; }
+      if (offered === theirs) return;
+      offered = theirs;
+      this.toast("A new version of Royal Tasks is ready.", false, { action: "Reload", onAction: () => location.reload() });
+    };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+    setInterval(() => { if (document.visibilityState === "visible") check(true); }, 60 * 60 * 1000);
+  }
+
+  /** Whether reloading the page now would lose nothing the user sees or did. */
+  quietToReload() {
+    if (this.api.waiting > 0 || this.modal?.itemOps?.length) return false;
+    if (this.drag?.dragCard || this.drag?.dragListId) return false;
+    // Any dialog or overlay open (the card, sharing, users, a confirmation).
+    if (document.querySelector("body > .fixed.inset-0:not(.hidden)")) return false;
+    const a = document.activeElement;
+    if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return false;
+    return true;
+  }
+
   bindConnection() {
     this.api.onNetwork = (ok) => this.setConnection(ok);
     this.bindPending();
+    this.bindUpdateCheck();
     window.addEventListener("offline", () => this.setConnection(false, "offline"));
     window.addEventListener("online", () => this.store.pollNow());
     document.getElementById("conn-retry")?.addEventListener("click", () => {
